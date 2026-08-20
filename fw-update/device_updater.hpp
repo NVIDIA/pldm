@@ -392,6 +392,14 @@ class DeviceUpdater
             compActivationModification.value;
     }
 
+    /** @brief Activation methods to report in a component's AwaitToActivate
+     *
+     *  @param[in] compIndex - Index into the applicable components
+     *  @return The accumulated 0x01 overrides, else the component's advertised
+     *          methods; never Self-Contained
+     */
+    bitfield16_t awaitToActivateMethods(size_t compIndex) const;
+
     /** @brief Check whether timeout-driven cancellation has made the device
      *         update terminal.
      *

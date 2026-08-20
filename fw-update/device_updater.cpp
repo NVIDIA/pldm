@@ -508,11 +508,9 @@ exec::task<int> DeviceUpdater::sendPassCompTableRequest(size_t offset,
     }
     else
     {
-        compClassification = std::get<static_cast<size_t>(
-            ComponentImageInfoPos::CompClassificationPos)>(comp);
-        compIdentifier = std::get<static_cast<size_t>(
-            ComponentImageInfoPos::CompIdentifierPos)>(comp);
-        auto compKey = std::make_pair(compClassification, compIdentifier);
+        const auto compKey = getCompKey(comp);
+        compClassification = compKey.first;
+        compIdentifier = compKey.second;
         if (compInfo.contains(compKey))
         {
             auto search = compInfo.find(compKey);
@@ -1027,7 +1025,7 @@ exec::task<int> DeviceUpdater::processActivateFirmwareResponse(
                 updateManager->createMessageRegistry(
                     eid, fwDeviceIDRecord, compIndex, awaitToActivate,
                     updateManager->getActivationMethod(
-                        componentActivationModifications));
+                        awaitToActivateMethods(compIndex)));
             }
         }
 
@@ -1217,6 +1215,27 @@ bool DeviceUpdater::isComponentFailed(size_t compIndex) const
            !componentUpdaterMap.at(compIndex).second;
 }
 
+bitfield16_t DeviceUpdater::awaitToActivateMethods(size_t compIndex) const
+{
+    auto methods = componentActivationModifications;
+    // No 0x01 override (DSP0267 Table 37): report the advertised methods.
+    if (methods.value == 0 && !isDownstreamUpdate())
+    {
+        const auto& applicableComponents =
+            std::get<ApplicableComponents>(fwDeviceIDRecord);
+        auto it = compInfo.find(
+            getCompKey(compImageInfos[applicableComponents[compIndex]]));
+        if (it != compInfo.end())
+        {
+            methods.value = std::get<CompActivationMethods>(it->second);
+        }
+    }
+    // AwaitToActivate is only sent when self-contained activation is not used.
+    methods.value &=
+        static_cast<uint16_t>(~(1U << PLDM_ACTIVATION_SELF_CONTAINED));
+    return methods;
+}
+
 bool DeviceUpdater::isLiveActivationSupported() const
 {
     const auto& applicableComponents =
@@ -1258,13 +1277,7 @@ bool DeviceUpdater::isLiveActivationSupported() const
 
         if (!isDownstreamUpdate())
         {
-            auto compClassification = std::get<static_cast<size_t>(
-                ComponentImageInfoPos::CompClassificationPos)>(comp);
-            auto compIdentifier = std::get<static_cast<size_t>(
-                ComponentImageInfoPos::CompIdentifierPos)>(comp);
-            auto compKey = std::make_pair(compClassification, compIdentifier);
-
-            auto compInfoIter = compInfo.find(compKey);
+            auto compInfoIter = compInfo.find(getCompKey(comp));
             if (compInfoIter == compInfo.end())
             {
                 return false;

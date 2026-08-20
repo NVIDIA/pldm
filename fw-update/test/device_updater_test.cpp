@@ -1084,6 +1084,129 @@ TEST_F(DeviceUpdaterTest,
     EXPECT_FALSE(localUpdater.isLiveActivationSupported());
 }
 
+TEST_F(DeviceUpdaterTest, mixedApplyResultsKeepExplicitOverrideVeto)
+{
+    // A reports 0x01 without self-contained, B reports 0x00: A's override must
+    // still veto self-contained activation.
+    using ApplyTimes = sdbusplus::xyz::openbmc_project::Software::server::
+        ApplyTime::RequestedApplyTimes;
+    updateManager.setRequestedApplyTime(ApplyTimes::Immediate);
+
+    constexpr uint16_t selfContainedOrAc =
+        (1 << PLDM_ACTIVATION_SELF_CONTAINED) |
+        (1 << PLDM_ACTIVATION_AC_POWER_CYCLE);
+    constexpr uint16_t acOnly = 1 << PLDM_ACTIVATION_AC_POWER_CYCLE;
+
+    FirmwareDeviceIDRecord localRecord = fwDeviceIDRecord;
+    std::get<ApplicableComponents>(localRecord) = {0, 1};
+    ComponentImageInfos localCompImageInfos{compImageInfos[0],
+                                            compImageInfos[0]};
+    std::get<static_cast<size_t>(ComponentImageInfoPos::CompIdentifierPos)>(
+        localCompImageInfos[1]) = 101;
+    ComponentInfo localCompInfo{};
+    for (auto& comp : localCompImageInfos)
+    {
+        std::get<static_cast<size_t>(
+            ComponentImageInfoPos::ReqCompActivationMethodPos)>(comp)
+            .set(PLDM_ACTIVATION_SELF_CONTAINED);
+        localCompInfo[getCompKey(comp)] = std::make_tuple(
+            static_cast<uint8_t>(1), std::string("v"), selfContainedOrAc);
+    }
+
+    DeviceUpdater localUpdater(eid, packageBytes.data(), packageBytes.size(),
+                               localRecord, localCompImageInfos, localCompInfo,
+                               compIdNameInfo, 512, &updateManager);
+    ComponentUpdater componentA(
+        eid, packageBytes.data(), packageBytes.size(), localRecord,
+        localCompImageInfos, localUpdater.compInfo, compIdNameInfo, 512,
+        &updateManager, &localUpdater, 0);
+    ComponentUpdater componentB(
+        eid, packageBytes.data(), packageBytes.size(), localRecord,
+        localCompImageInfos, localUpdater.compInfo, compIdNameInfo, 512,
+        &updateManager, &localUpdater, 1);
+
+    componentA.applyCompleteSucceededStatusHandler("v1", bitfield16_t{acOnly});
+    componentB.applyCompleteSucceededStatusHandler("v1", bitfield16_t{});
+
+    EXPECT_FALSE(localUpdater.isLiveActivationSupported());
+    // The device-wide override applies to both components, as on develop.
+    EXPECT_EQ(localUpdater.awaitToActivateMethods(0).value, acOnly);
+    EXPECT_EQ(localUpdater.awaitToActivateMethods(1).value, acOnly);
+}
+
+TEST_F(DeviceUpdaterTest, awaitToActivateMethodsUseAdvertisedWithoutOverride)
+{
+    // DGXOPENBMC-22512: 0x00 carries no methods, so report the advertised ones.
+    ComponentInfo localCompInfo{};
+    localCompInfo[{10, 100}] = std::make_tuple(
+        static_cast<uint8_t>(1), std::string("v"),
+        static_cast<uint16_t>((1 << PLDM_ACTIVATION_DC_POWER_CYCLE) |
+                              (1 << PLDM_ACTIVATION_AC_POWER_CYCLE)));
+    DeviceUpdater localUpdater(eid, packageBytes.data(), packageBytes.size(),
+                               fwDeviceIDRecord, compImageInfos, localCompInfo,
+                               compIdNameInfo, 512, &updateManager);
+
+    EXPECT_EQ(updateManager.getActivationMethod(
+                  localUpdater.awaitToActivateMethods(0)),
+              "DC power cycle or AC power cycle");
+}
+
+TEST_F(DeviceUpdaterTest, awaitToActivateMethodsOmitSelfContained)
+{
+    ComponentInfo localCompInfo{};
+    localCompInfo[{10, 100}] = std::make_tuple(
+        static_cast<uint8_t>(1), std::string("v"),
+        static_cast<uint16_t>((1 << PLDM_ACTIVATION_SELF_CONTAINED) |
+                              (1 << PLDM_ACTIVATION_AC_POWER_CYCLE)));
+    DeviceUpdater localUpdater(eid, packageBytes.data(), packageBytes.size(),
+                               fwDeviceIDRecord, compImageInfos, localCompInfo,
+                               compIdNameInfo, 512, &updateManager);
+
+    EXPECT_EQ(localUpdater.awaitToActivateMethods(0).value,
+              1 << PLDM_ACTIVATION_AC_POWER_CYCLE);
+}
+
+TEST_F(DeviceUpdaterTest, awaitToActivateMethodsPreferExplicitOverride)
+{
+    ComponentInfo localCompInfo{};
+    localCompInfo[{10, 100}] = std::make_tuple(
+        static_cast<uint8_t>(1), std::string("v"),
+        static_cast<uint16_t>(1 << PLDM_ACTIVATION_AC_POWER_CYCLE));
+    DeviceUpdater localUpdater(eid, packageBytes.data(), packageBytes.size(),
+                               fwDeviceIDRecord, compImageInfos, localCompInfo,
+                               compIdNameInfo, 512, &updateManager);
+    localUpdater.componentActivationModifications.value =
+        1 << PLDM_ACTIVATION_SYSTEM_REBOOT;
+
+    EXPECT_EQ(localUpdater.awaitToActivateMethods(0).value,
+              1 << PLDM_ACTIVATION_SYSTEM_REBOOT);
+}
+
+TEST_F(DeviceUpdaterTest, awaitToActivateMethodsUnknownComponentReturnsNone)
+{
+    ComponentInfo emptyCompInfo{};
+    DeviceUpdater localUpdater(eid, packageBytes.data(), packageBytes.size(),
+                               fwDeviceIDRecord, compImageInfos, emptyCompInfo,
+                               compIdNameInfo, 512, &updateManager);
+
+    EXPECT_EQ(localUpdater.awaitToActivateMethods(0).value, 0);
+}
+
+TEST_F(DeviceUpdaterTest, awaitToActivateMethodsSkipLookupForDownstream)
+{
+    // compInfo is the FDP's table; a key collision must not leak its methods.
+    ComponentInfo fdpCompInfo{};
+    fdpCompInfo[{10, 100}] = std::make_tuple(
+        static_cast<uint8_t>(1), std::string("v"),
+        static_cast<uint16_t>(1 << PLDM_ACTIVATION_AC_POWER_CYCLE));
+    DeviceUpdater localUpdater(
+        eid, packageBytes.data(), packageBytes.size(), fwDeviceIDRecord,
+        compImageInfos, fdpCompInfo, compIdNameInfo, 512, &updateManager,
+        DownstreamUpdateJob{});
+
+    EXPECT_EQ(localUpdater.awaitToActivateMethods(0).value, 0);
+}
+
 TEST_F(DeviceUpdaterTest, staleComponentCompletionIsIgnored)
 {
     // A stale timer can replay component 0's completion after the device

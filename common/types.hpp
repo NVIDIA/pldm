@@ -519,6 +519,16 @@ enum class ComponentImageInfoPos : size_t
     CompVersionPos = 7,
 };
 
+/** @brief Classification and identifier of a component image */
+inline CompKey getCompKey(const ComponentImageInfo& comp)
+{
+    return {
+        std::get<static_cast<size_t>(
+            ComponentImageInfoPos::CompClassificationPos)>(comp),
+        std::get<static_cast<size_t>(ComponentImageInfoPos::CompIdentifierPos)>(
+            comp)};
+}
+
 // PackageSignatureFormat
 using PackageSignatureVersion = uint8_t;
 using PackageSignatureSecurityVersion = uint8_t;

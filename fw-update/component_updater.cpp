@@ -110,11 +110,9 @@ exec::task<int> ComponentUpdater::sendUpdateComponentRequest(size_t offset,
     }
     else
     {
-        compClassification = std::get<static_cast<size_t>(
-            ComponentImageInfoPos::CompClassificationPos)>(comp);
-        compIdentifier = std::get<static_cast<size_t>(
-            ComponentImageInfoPos::CompIdentifierPos)>(comp);
-        auto compKey = std::make_pair(compClassification, compIdentifier);
+        const auto compKey = getCompKey(comp);
+        compClassification = compKey.first;
+        compIdentifier = compKey.second;
         if (compInfo.contains(compKey))
         {
             auto search = compInfo.find(compKey);
