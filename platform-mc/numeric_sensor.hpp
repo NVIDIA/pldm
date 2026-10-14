@@ -116,6 +116,31 @@ class NumericSensor
      */
     void handleErrGetSensorReading();
 
+    /** @brief Set the availability state of the sensor
+     *  @param[in] available - the availability state to set
+     */
+    void setAvailable(bool available)
+    {
+        if (availabilityIntf)
+        {
+            availabilityIntf->available(available);
+        }
+    }
+
+    /** @brief Getting the sensor availability
+     */
+    bool isAvailable() const
+    {
+        return availabilityIntf && availabilityIntf->available();
+    }
+
+    /** @brief Getting the sensor operational status
+     */
+    bool isFunctional() const
+    {
+        return operationalStatusIntf && operationalStatusIntf->functional();
+    }
+
     /** @brief Deassert all threshold alarms. Called when the terminus goes
      * offline (e.g. its run power is off), so a stale alarm cannot hold the
      * system off. Read errors while the terminus is online keep the alarms.

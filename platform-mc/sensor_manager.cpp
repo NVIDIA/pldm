@@ -542,7 +542,28 @@ exec::task<int> SensorManager::doSensorPollingTask(tid_t tid)
     co_return PLDM_SUCCESS;
 }
 
+bool SensorManager::isPollingActive(tid_t tid) const
+{
+    const auto it = termini.find(tid);
+    return it != termini.end() && it->second && !it->second->stopPolling &&
+           !it->second->offline;
+}
+
 exec::task<int> SensorManager::getSensorReading(
+    std::shared_ptr<NumericSensor> sensor)
+{
+    const int rc = co_await readNumericSensor(sensor);
+    // Mark the sensor degraded only while its terminus is still polled. Once
+    // the terminus is removed or offline, setOffline() has set the sensor
+    // state, and a read that fails after that must not change it.
+    if (rc != PLDM_SUCCESS && isPollingActive(sensor->tid))
+    {
+        sensor->handleErrGetSensorReading();
+    }
+    co_return rc;
+}
+
+exec::task<int> SensorManager::readNumericSensor(
     std::shared_ptr<NumericSensor> sensor)
 {
     auto tid = sensor->tid;
@@ -611,13 +632,9 @@ exec::task<int> SensorManager::getSensorReading(
         co_return rc;
     }
 
-    if (termini.find(tid) == termini.end())
-    {
-        co_return PLDM_ERROR;
-    }
-
-    auto terminus = termini[tid];
-    if (terminus->stopPolling)
+    // The terminus may have been removed or taken offline while the request
+    // was in flight
+    if (!isPollingActive(tid))
     {
         co_return PLDM_ERROR;
     }
@@ -648,7 +665,6 @@ exec::task<int> SensorManager::getSensorReading(
                     "Failed to decode response of GetSensorReading, tid={TID}, sensorId={SID}, rc={RC}.",
                     "TID", tid, "SID", sensorId, "RC", rc);
             }
-            sensor->handleErrGetSensorReading();
             co_return rc;
         }
     }
@@ -670,7 +686,6 @@ exec::task<int> SensorManager::getSensorReading(
                     "Failed to decode response of GetOemEnergyCountSensorReading, tid={TID}, sensorId={SID}, rc={RC}.",
                     "TID", tid, "SID", sensorId, "RC", rc);
             }
-            sensor->handleErrGetSensorReading();
             co_return rc;
         }
     }
@@ -748,6 +763,18 @@ exec::task<int> SensorManager::getSensorReading(
 exec::task<int> SensorManager::getStateSensorReadings(
     std::shared_ptr<StateSensor> sensor)
 {
+    const int rc = co_await readStateSensor(sensor);
+    // See getSensorReading()
+    if (rc != PLDM_SUCCESS && isPollingActive(sensor->tid))
+    {
+        sensor->handleErrGetSensorReading();
+    }
+    co_return rc;
+}
+
+exec::task<int> SensorManager::readStateSensor(
+    std::shared_ptr<StateSensor> sensor)
+{
     auto tid = sensor->tid;
     auto sensorId = sensor->sensorId;
 
@@ -778,13 +805,9 @@ exec::task<int> SensorManager::getStateSensorReadings(
         co_return rc;
     }
 
-    if (termini.find(tid) == termini.end())
-    {
-        co_return PLDM_ERROR;
-    }
-
-    auto terminus = termini[tid];
-    if (terminus->stopPolling)
+    // The terminus may have been removed or taken offline while the request
+    // was in flight
+    if (!isPollingActive(tid))
     {
         co_return PLDM_ERROR;
     }
@@ -800,7 +823,6 @@ exec::task<int> SensorManager::getStateSensorReadings(
         lg2::error(
             "Failed to decode response of GetStateSensorReadings, sid={SID}, tid={TID}, rc={RC}.",
             "SID", sensorId, "TID", tid, "RC", rc);
-        sensor->handleErrGetSensorReading();
         co_return rc;
     }
     if (completionCode != PLDM_SUCCESS)
@@ -808,8 +830,7 @@ exec::task<int> SensorManager::getStateSensorReadings(
         lg2::error(
             "Failed to decode response of GetStateSensorReadings, sid={SID}, tid={TID}, cc={CC}.",
             "SID", sensorId, "TID", tid, "CC", completionCode);
-        sensor->handleErrGetSensorReading();
-        co_return rc;
+        co_return completionCode;
     }
 
     for (size_t i = 0; i < comp_sensor_count; i++)

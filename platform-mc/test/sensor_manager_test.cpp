@@ -657,25 +657,6 @@ class SensorManagerDataPathTest : public testing::Test
         sensorManager(event, terminusManager, termini, nullptr)
     {}
 
-    sdeventplus::Event event;
-    TestInstanceIdDb instanceIdDb;
-    pldm::requester::Handler<pldm::requester::Request> reqHandler;
-    InterruptingTerminusManager terminusManager;
-    pldm::platform_mc::SensorManager sensorManager;
-    std::map<pldm::tid_t, std::shared_ptr<pldm::platform_mc::Terminus>> termini;
-};
-
-class SensorManagerInterruptTest : public testing::Test
-{
-  protected:
-    SensorManagerInterruptTest() :
-        event(sdeventplus::Event::get_default()),
-        reqHandler(nullptr, event, instanceIdDb, false, seconds(1), 2,
-                   milliseconds(100)),
-        terminusManager(event, reqHandler, instanceIdDb, termini, 0x8),
-        sensorManager(event, terminusManager, termini, nullptr)
-    {}
-
     void mapTerminus(pldm::tid_t tid)
     {
         pldm::MctpInfo mctpInfo(
@@ -697,13 +678,43 @@ class SensorManagerInterruptTest : public testing::Test
         return terminus;
     }
 
-    void prepareInterrupt(pldm::tid_t tid, InterruptAction nextAction)
+    std::shared_ptr<pldm::platform_mc::NumericSensor> addNumericSensor(
+        pldm::tid_t tid, uint16_t sensorId, const std::string& sensorName)
     {
-        ASSERT_EQ(PLDM_SUCCESS, terminusManager.clearQueuedResponses());
-        terminusManager.resetInterruptState();
-        terminusManager.targetTid = tid;
-        terminusManager.action = nextAction;
-        terminusManager.interruptCall = 1;
+        const std::shared_ptr<pldm_numeric_sensor_value_pdr> pdr =
+            std::make_shared<pldm_numeric_sensor_value_pdr>();
+        const std::vector<uint8_t> pdrData = makeNumericSensorPdr(sensorId);
+        EXPECT_EQ(PLDM_SUCCESS, decode_numeric_sensor_pdr_data(
+                                    pdrData.data(), pdrData.size(), pdr.get()));
+        // The NumericSensor constructor takes the strings by non-const
+        // reference.
+        std::string name = sensorName;
+        std::string inventoryPath =
+            "/xyz/openbmc_project/inventory/system/chassis/chassis" +
+            std::to_string(tid);
+        const std::shared_ptr<pldm::platform_mc::NumericSensor> sensor =
+            std::make_shared<pldm::platform_mc::NumericSensor>(
+                tid, true, pdr, name, inventoryPath, nullptr);
+        termini[tid]->numericSensors.emplace_back(sensor);
+        return sensor;
+    }
+
+    int readSensor(
+        const std::shared_ptr<pldm::platform_mc::NumericSensor>& sensor)
+    {
+        const auto rc =
+            stdexec::sync_wait(sensorManager.getSensorReading(sensor));
+        EXPECT_TRUE(rc.has_value());
+        return rc.has_value() ? std::get<0>(*rc) : -1;
+    }
+
+    int readSensor(
+        const std::shared_ptr<pldm::platform_mc::StateSensor>& sensor)
+    {
+        const auto rc =
+            stdexec::sync_wait(sensorManager.getStateSensorReadings(sensor));
+        EXPECT_TRUE(rc.has_value());
+        return rc.has_value() ? std::get<0>(*rc) : -1;
     }
 
     sdeventplus::Event event;
@@ -712,6 +723,19 @@ class SensorManagerInterruptTest : public testing::Test
     InterruptingTerminusManager terminusManager;
     pldm::platform_mc::SensorManager sensorManager;
     std::map<pldm::tid_t, std::shared_ptr<pldm::platform_mc::Terminus>> termini;
+};
+
+class SensorManagerInterruptTest : public SensorManagerDataPathTest
+{
+  protected:
+    void prepareInterrupt(pldm::tid_t tid, InterruptAction nextAction)
+    {
+        ASSERT_EQ(PLDM_SUCCESS, terminusManager.clearQueuedResponses());
+        terminusManager.resetInterruptState();
+        terminusManager.targetTid = tid;
+        terminusManager.action = nextAction;
+        terminusManager.interruptCall = 1;
+    }
 };
 
 TEST_F(SensorManagerDataPathTest, sensorManagerDataPathCoverage)
@@ -853,12 +877,12 @@ TEST_F(SensorManagerDataPathTest, sensorManagerDataPathCoverage)
     ASSERT_TRUE(getStateRc.has_value());
     EXPECT_EQ(PLDM_SUCCESS, std::get<0>(*getStateRc));
 
-    stateReadingResp[3] = PLDM_ERROR;
+    stateReadingResp[3] = PLDM_ERROR_NOT_READY;
     EXPECT_EQ(PLDM_SUCCESS, terminusManager.enqueueResponse(stateReadingResp));
     auto getStateCcErrRc = stdexec::sync_wait(
         sensorManager.getStateSensorReadings(termini[tid]->stateSensors[0]));
     ASSERT_TRUE(getStateCcErrRc.has_value());
-    EXPECT_EQ(PLDM_SUCCESS, std::get<0>(*getStateCcErrRc));
+    EXPECT_EQ(PLDM_ERROR_NOT_READY, std::get<0>(*getStateCcErrRc));
     stateReadingResp[3] = PLDM_SUCCESS;
 
     std::vector<uint8_t> stateDecodeFailResp{
@@ -1879,6 +1903,199 @@ TEST_F(SensorManagerTest, sensorManagerGlobalPollingWithMixedSupportCoverage)
     EXPECT_TRUE(termini[unsupportedTid]->stopPolling);
 }
 
+TEST_F(SensorManagerDataPathTest,
+       getSensorReadingTransportFailureMarksSensorDegraded)
+{
+    constexpr pldm::tid_t tid = 7;
+    createPlatformTerminus(tid);
+    const std::shared_ptr<pldm::platform_mc::NumericSensor> sensor =
+        addNumericSensor(tid, 0x01, "transport_failure_test");
+
+    std::vector<uint8_t> successResp = makeGetSensorReadingResp(
+        PLDM_SENSOR_DATA_SIZE_UINT8, 42, PLDM_SENSOR_ENABLED);
+    ASSERT_EQ(PLDM_SUCCESS, terminusManager.enqueueResponse(successResp));
+    EXPECT_EQ(PLDM_SUCCESS, readSensor(sensor));
+    EXPECT_TRUE(sensor->isAvailable());
+    EXPECT_TRUE(sensor->isFunctional());
+
+    // Transport failure: the mock returns PLDM_ERROR when no response is
+    // queued
+    EXPECT_EQ(PLDM_ERROR, readSensor(sensor));
+    EXPECT_TRUE(sensor->isAvailable());
+    EXPECT_FALSE(sensor->isFunctional());
+    EXPECT_TRUE(std::isnan(sensor->getReading()));
+
+    // The next good read restores the sensor
+    ASSERT_EQ(PLDM_SUCCESS, terminusManager.enqueueResponse(successResp));
+    EXPECT_EQ(PLDM_SUCCESS, readSensor(sensor));
+    EXPECT_TRUE(sensor->isAvailable());
+    EXPECT_TRUE(sensor->isFunctional());
+    // (42 * resolution 1.5 + offset 1) * 10^unitModifier 1
+    EXPECT_DOUBLE_EQ(640.0, sensor->getReading());
+}
+
+TEST_F(SensorManagerDataPathTest,
+       getSensorReadingBadCompletionCodeMarksSensorDegraded)
+{
+    constexpr pldm::tid_t tid = 8;
+    createPlatformTerminus(tid);
+    const std::shared_ptr<pldm::platform_mc::NumericSensor> sensor =
+        addNumericSensor(tid, 0x01, "bad_cc_test");
+
+    std::vector<uint8_t> successResp = makeGetSensorReadingResp(
+        PLDM_SENSOR_DATA_SIZE_UINT8, 42, PLDM_SENSOR_ENABLED);
+    ASSERT_EQ(PLDM_SUCCESS, terminusManager.enqueueResponse(successResp));
+    EXPECT_EQ(PLDM_SUCCESS, readSensor(sensor));
+    EXPECT_TRUE(sensor->isFunctional());
+
+    std::vector<uint8_t> badCcResp =
+        makeGetSensorReadingResp(PLDM_SENSOR_DATA_SIZE_UINT8, 0,
+                                 PLDM_SENSOR_ENABLED, PLDM_ERROR_NOT_READY);
+    ASSERT_EQ(PLDM_SUCCESS, terminusManager.enqueueResponse(badCcResp));
+    EXPECT_EQ(PLDM_ERROR_NOT_READY, readSensor(sensor));
+    EXPECT_TRUE(sensor->isAvailable());
+    EXPECT_FALSE(sensor->isFunctional());
+    EXPECT_TRUE(std::isnan(sensor->getReading()));
+}
+
+TEST_F(SensorManagerDataPathTest,
+       getStateSensorReadingsTransportFailureMarksSensorDegraded)
+{
+    constexpr pldm::tid_t tid = 9;
+    constexpr uint16_t stateSensorId = 0x31;
+    const std::shared_ptr<pldm::platform_mc::Terminus> terminus =
+        createPlatformTerminus(tid);
+    terminus->pdrs.emplace_back(makeStateSensorPdr(stateSensorId));
+    ASSERT_TRUE(terminus->parsePDRs());
+    ASSERT_EQ(1u, terminus->stateSensors.size());
+    const std::shared_ptr<pldm::platform_mc::StateSensor> stateSensor =
+        terminus->stateSensors[0];
+
+    const std::vector<get_sensor_state_field> stateFields{
+        {PLDM_SENSOR_ENABLED, PLDM_STATESET_HEALTH_STATE_NORMAL,
+         PLDM_STATESET_HEALTH_STATE_NORMAL, PLDM_STATESET_HEALTH_STATE_NORMAL}};
+    std::vector<uint8_t> successResp =
+        makeGetStateSensorReadingsResp(stateFields);
+    ASSERT_EQ(PLDM_SUCCESS, terminusManager.enqueueResponse(successResp));
+    EXPECT_EQ(PLDM_SUCCESS, readSensor(stateSensor));
+    EXPECT_TRUE(stateSensor->isFunctional());
+
+    // Transport failure: the mock returns PLDM_ERROR when no response is
+    // queued
+    EXPECT_EQ(PLDM_ERROR, readSensor(stateSensor));
+    EXPECT_FALSE(stateSensor->isFunctional());
+    EXPECT_TRUE(stateSensor->isAvailable());
+
+    // The next good read restores the sensor
+    ASSERT_EQ(PLDM_SUCCESS, terminusManager.enqueueResponse(successResp));
+    EXPECT_EQ(PLDM_SUCCESS, readSensor(stateSensor));
+    EXPECT_TRUE(stateSensor->isFunctional());
+    EXPECT_TRUE(stateSensor->isAvailable());
+}
+
+TEST_F(SensorManagerDataPathTest,
+       readFailureAfterSetOfflineKeepsSensorsUnavailable)
+{
+    constexpr pldm::tid_t tid = 10;
+    const std::shared_ptr<pldm::platform_mc::Terminus> terminus =
+        createPlatformTerminus(tid);
+    const std::shared_ptr<pldm::platform_mc::NumericSensor> numericSensor =
+        addNumericSensor(tid, 0x01, "offline_read_test");
+    std::string inventoryPath{
+        "/xyz/openbmc_project/inventory/system/chassis/chassis10"};
+    const std::shared_ptr<pldm::platform_mc::StateSensor> stateSensor =
+        std::make_shared<pldm::platform_mc::StateSensor>(
+            tid, false, 0x0A02, makeBootRequestStateSetInfo(), nullptr,
+            inventoryPath, nullptr);
+    terminus->stateSensors.emplace_back(stateSensor);
+
+    // The device goes offline, then a read fails (the mock returns
+    // PLDM_ERROR when no response is queued): the failure must not
+    // overwrite the offline state
+    sensorManager.setOffline(tid);
+    EXPECT_EQ(PLDM_ERROR, readSensor(numericSensor));
+    EXPECT_EQ(PLDM_ERROR, readSensor(stateSensor));
+
+    EXPECT_FALSE(numericSensor->isAvailable());
+    EXPECT_FALSE(numericSensor->isFunctional());
+    EXPECT_TRUE(std::isnan(numericSensor->getReading()));
+    EXPECT_FALSE(stateSensor->isAvailable());
+    EXPECT_FALSE(stateSensor->isFunctional());
+}
+
+TEST_F(SensorManagerDataPathTest,
+       readWhileOfflineWithPollingRestartedKeepsSensorUnavailable)
+{
+    constexpr pldm::tid_t tid = 12;
+    const std::shared_ptr<pldm::platform_mc::Terminus> terminus =
+        createPlatformTerminus(tid);
+    const std::shared_ptr<pldm::platform_mc::NumericSensor> sensor =
+        addNumericSensor(tid, 0x01, "offline_polling_restarted_test");
+
+    // After any MCTP discovery, startSensorPolling() clears stopPolling on
+    // offline termini too. Clear it by hand here: calling startPolling()
+    // would start a polling task.
+    sensorManager.setOffline(tid);
+    terminus->stopPolling = false;
+
+    // A failed read must not set Available back to true
+    EXPECT_EQ(PLDM_ERROR, readSensor(sensor));
+    EXPECT_FALSE(sensor->isAvailable());
+    EXPECT_FALSE(sensor->isFunctional());
+    EXPECT_TRUE(std::isnan(sensor->getReading()));
+
+    // A good response is dropped while the terminus is offline
+    std::vector<uint8_t> successResp = makeGetSensorReadingResp(
+        PLDM_SENSOR_DATA_SIZE_UINT8, 42, PLDM_SENSOR_ENABLED);
+    ASSERT_EQ(PLDM_SUCCESS, terminusManager.enqueueResponse(successResp));
+    EXPECT_EQ(PLDM_ERROR, readSensor(sensor));
+    EXPECT_FALSE(sensor->isAvailable());
+    EXPECT_FALSE(sensor->isFunctional());
+    EXPECT_TRUE(std::isnan(sensor->getReading()));
+}
+
+TEST_F(SensorManagerInterruptTest, readInterruptedByStopPollingKeepsSensorState)
+{
+    constexpr pldm::tid_t tid = 11;
+    constexpr uint16_t stateSensorId = 0x31;
+    const std::shared_ptr<pldm::platform_mc::Terminus> terminus =
+        createPlatformTerminus(tid);
+    terminus->pdrs.emplace_back(makeStateSensorPdr(stateSensorId));
+    ASSERT_TRUE(terminus->parsePDRs());
+    ASSERT_EQ(1u, terminus->stateSensors.size());
+    const std::shared_ptr<pldm::platform_mc::StateSensor> stateSensor =
+        terminus->stateSensors[0];
+    const std::shared_ptr<pldm::platform_mc::NumericSensor> numericSensor =
+        addNumericSensor(tid, 0x01, "in_flight_stop_test");
+
+    std::vector<uint8_t> numericResp = makeGetSensorReadingResp(
+        PLDM_SENSOR_DATA_SIZE_UINT8, 42, PLDM_SENSOR_ENABLED);
+    const std::vector<get_sensor_state_field> stateFields{
+        {PLDM_SENSOR_ENABLED, PLDM_STATESET_HEALTH_STATE_NORMAL,
+         PLDM_STATESET_HEALTH_STATE_NORMAL, PLDM_STATESET_HEALTH_STATE_NORMAL}};
+    std::vector<uint8_t> stateResp =
+        makeGetStateSensorReadingsResp(stateFields);
+
+    ASSERT_EQ(PLDM_SUCCESS, terminusManager.enqueueResponse(numericResp));
+    EXPECT_EQ(PLDM_SUCCESS, readSensor(numericSensor));
+    ASSERT_EQ(PLDM_SUCCESS, terminusManager.enqueueResponse(stateResp));
+    EXPECT_EQ(PLDM_SUCCESS, readSensor(stateSensor));
+
+    // Polling stops while each read is waiting for its response: the read
+    // is dropped and leaves the sensor as it was
+    prepareInterrupt(tid, InterruptAction::stopPolling);
+    ASSERT_EQ(PLDM_SUCCESS, terminusManager.enqueueResponse(numericResp));
+    EXPECT_EQ(PLDM_ERROR, readSensor(numericSensor));
+    EXPECT_TRUE(numericSensor->isFunctional());
+    EXPECT_DOUBLE_EQ(640.0, numericSensor->getReading());
+
+    terminus->stopPolling = false;
+    prepareInterrupt(tid, InterruptAction::stopPolling);
+    ASSERT_EQ(PLDM_SUCCESS, terminusManager.enqueueResponse(stateResp));
+    EXPECT_EQ(PLDM_ERROR, readSensor(stateSensor));
+    EXPECT_TRUE(stateSensor->isFunctional());
+}
+
 #ifdef OEM_NVIDIA
 TEST_F(SensorManagerDataPathTest, sensorManagerOemNumericCoverage)
 {
@@ -1947,6 +2164,7 @@ TEST_F(SensorManagerDataPathTest, sensorManagerOemAdditionalCoverage)
         sensorManager.getSensorReading(invalidIndicatorSensor));
     ASSERT_TRUE(invalidIndicatorRc.has_value());
     EXPECT_EQ(PLDM_ERROR, std::get<0>(*invalidIndicatorRc));
+    EXPECT_FALSE(invalidIndicatorSensor->isFunctional());
 
     std::string sensorName{"oem_energy_sensor_extra"};
     auto sensor = std::make_shared<pldm::platform_mc::NumericSensor>(

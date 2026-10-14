@@ -589,7 +589,16 @@ exec::task<int> TerminusManager::initMctpTerminus(const MctpInfo& mctpInfo)
         // The terminus has been discovered before. Refresh its capabilities
         // regardless of whether this discovery assigned or reused its TID.
         // On failure the cached types stay in use.
-        co_await refreshTerminusSupportedTypes(terminus->second, eid);
+        const std::shared_ptr<Terminus> knownTerminus = terminus->second;
+        co_await refreshTerminusSupportedTypes(knownTerminus, eid);
+        // Its endpoint is back. If removing the endpoint took the terminus
+        // offline, bring it online again; the refresh only does that when
+        // Type 2 support changed. While offline, polling drops the readings,
+        // so bring the terminus online here.
+        if (knownTerminus->offline && knownTerminus->doesSupport(PLDM_PLATFORM))
+        {
+            knownTerminus->setOnline();
+        }
         co_return PLDM_SUCCESS;
     }
 

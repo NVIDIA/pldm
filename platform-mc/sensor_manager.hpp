@@ -155,6 +155,32 @@ class SensorManager
      */
     exec::task<int> getStateSensorReadings(std::shared_ptr<StateSensor> sensor);
 
+    /** @brief Send getSensorReading for the sensor and update it on success
+     *
+     *  @param[in] sensor - the sensor to be updated
+     *
+     *  @return PLDM_SUCCESS, or the error; the sensor is left as it was
+     */
+    exec::task<int> readNumericSensor(std::shared_ptr<NumericSensor> sensor);
+
+    /** @brief Send getStateSensorReadings for the sensor and update it on
+     *  success
+     *
+     *  @param[in] sensor - the sensor to be updated
+     *
+     *  @return PLDM_SUCCESS, or the error; the sensor is left as it was
+     */
+    exec::task<int> readStateSensor(std::shared_ptr<StateSensor> sensor);
+
+    /** @brief Whether the terminus is still known and polled
+     *
+     *  @param[in] tid - terminus ID
+     *
+     *  @return false after the terminus is removed, goes offline, or
+     *          polling of it stops
+     */
+    bool isPollingActive(tid_t tid) const;
+
     /** @brief check if numeric sensor is in priority name spaces
      *
      *  @param[in] sensor - the sensor to be checked

@@ -4,6 +4,7 @@
 #include "common/instance_id.hpp"
 #include "common/test/mocked_utils.hpp"
 #include "fw-update/manager.hpp"
+#include "platform-mc/numeric_sensor.hpp"
 #include "requester/handler.hpp"
 #include "requester/request.hpp"
 #include "test/test_instance_id.hpp"
@@ -77,6 +78,26 @@ std::vector<uint8_t> makeGetTerminusUidResp(
     responseMsg->payload[0] = completionCode;
     memcpy(responseMsg->payload + 1, uid.data(), uid.size());
     return response;
+}
+
+std::shared_ptr<platform_mc::NumericSensor> makeNumericSensor(pldm::tid_t tid)
+{
+    auto pdr = std::make_shared<pldm_numeric_sensor_value_pdr>();
+    pdr->sensor_id = 1;
+    pdr->entity_type = PLDM_ENTITY_POWER_SUPPLY;
+    pdr->entity_instance_num = 1;
+    pdr->container_id = 1;
+    pdr->base_unit = PLDM_SENSOR_UNIT_WATTS;
+    pdr->sensor_data_size = PLDM_SENSOR_DATA_SIZE_UINT8;
+    pdr->resolution = 1.0f;
+    pdr->update_interval = 1.0f;
+    pdr->max_readable.value_u8 = 100;
+    pdr->range_field_format = PLDM_RANGE_FIELD_FORMAT_UINT8;
+    std::string name{"known_terminus_sensor"};
+    std::string associationPath{
+        "/xyz/openbmc_project/inventory/system/chassis/known_terminus"};
+    return std::make_shared<platform_mc::NumericSensor>(
+        tid, false, pdr, name, associationPath, nullptr);
 }
 
 class TerminusManagerPrivateTest : public testing::Test
@@ -364,11 +385,12 @@ TEST_F(TerminusManagerPrivateTest, knownTerminusFollowsPlatformSupport)
     ASSERT_NO_FATAL_FAILURE(rediscover(baseTypes));
     EXPECT_FALSE(terminus->doesSupport(PLDM_PLATFORM));
     EXPECT_TRUE(terminus->stopPolling);
+    EXPECT_TRUE(terminus->offline);
     EXPECT_FALSE(terminus->resumed);
     EXPECT_TRUE(terminus->initialized);
 
     // Type 2 back with objects: keep them without fetching PDRs again.
-    terminus->numericSensors.push_back(nullptr);
+    terminus->numericSensors.push_back(makeNumericSensor(0x22));
     terminus->initialized = true;
     terminus->initSensorList = false;
     ASSERT_NO_FATAL_FAILURE(rediscover(platformTypes));
@@ -380,7 +402,7 @@ TEST_F(TerminusManagerPrivateTest, knownTerminusFollowsPlatformSupport)
     EXPECT_FALSE(terminus->resumed);
     EXPECT_TRUE(terminus->stopPolling);
 
-    // Remove the placeholder before setOffline() touches sensor objects.
+    // Drop the sensor so the next rediscovery sees a terminus without objects.
     terminus->numericSensors.clear();
     ASSERT_NO_FATAL_FAILURE(rediscover(baseTypes));
     EXPECT_FALSE(terminus->resumed);
@@ -394,6 +416,50 @@ TEST_F(TerminusManagerPrivateTest, knownTerminusFollowsPlatformSupport)
     EXPECT_FALSE(terminus->initialized);
     EXPECT_TRUE(terminus->initSensorList);
     EXPECT_TRUE(terminus->resumed);
+}
+
+TEST_F(TerminusManagerPrivateTest, knownTerminusOnlineWhenEndpointReturns)
+{
+    auto terminus = addKnownTerminus(platformTypes);
+    auto sensor = makeNumericSensor(0x22);
+    terminus->numericSensors.push_back(sensor);
+    // As after initTerminus() and the first polling round.
+    terminus->initialized = true;
+    terminus->initSensorList = false;
+
+    // Endpoint removed: the terminus goes offline.
+    terminus->setOffline();
+    EXPECT_TRUE(terminus->offline);
+    EXPECT_FALSE(sensor->isAvailable());
+
+    // Endpoint back with Type 2 unchanged: the terminus is online again and
+    // keeps its objects without fetching PDRs again.
+    ASSERT_NO_FATAL_FAILURE(rediscover(platformTypes));
+    EXPECT_EQ(terminus, termini[0x22]);
+    EXPECT_FALSE(terminus->offline);
+    EXPECT_TRUE(sensor->isAvailable());
+    EXPECT_TRUE(terminus->initialized);
+    EXPECT_FALSE(terminus->initSensorList);
+
+    // GetPLDMTypes fails on the next return: the cached types are used.
+    terminus->setOffline();
+    EXPECT_FALSE(sensor->isAvailable());
+    ASSERT_NO_FATAL_FAILURE(rediscover(std::nullopt));
+    EXPECT_FALSE(terminus->offline);
+    EXPECT_TRUE(sensor->isAvailable());
+
+    // Rediscovering a terminus that is already online changes nothing.
+    sensor->setAvailable(false);
+    ASSERT_NO_FATAL_FAILURE(rediscover(platformTypes));
+    EXPECT_FALSE(sensor->isAvailable());
+
+    // Endpoint back without Type 2: the terminus stays offline and its
+    // sensors stay unavailable.
+    terminus->setOffline();
+    ASSERT_NO_FATAL_FAILURE(rediscover(baseTypes));
+    EXPECT_FALSE(terminus->doesSupport(PLDM_PLATFORM));
+    EXPECT_TRUE(terminus->offline);
+    EXPECT_FALSE(sensor->isAvailable());
 }
 
 TEST_F(TerminusManagerPrivateTest, mappingLookupAdditionalCoverage)

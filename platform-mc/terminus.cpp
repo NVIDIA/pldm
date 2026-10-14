@@ -2590,10 +2590,17 @@ void Terminus::addStateEffecter(EffecterID eId, StateSetInfo effecterInfo)
 
 void Terminus::setOnline()
 {
-    // Restore availability for effecters that were marked unavailable by
-    // setOffline(). Sensors already have available=true after setOffline().
-    // The actual functional state and values will be restored by sensor polling
-    // when it reads fresh data from the terminus.
+    offline = false;
+    for (auto& numericSensor : numericSensors)
+    {
+        numericSensor->setAvailable(true);
+    }
+
+    for (auto& stateSensor : stateSensors)
+    {
+        stateSensor->setAvailable(true);
+    }
+
     for (auto& numericEffecter : numericEffecters)
     {
         numericEffecter->setAvailable(true);
@@ -2636,12 +2643,14 @@ size_t Terminus::rearmTrackedEffecters()
 void Terminus::setOffline()
 {
     resumed = false;
+    offline = true;
     const auto mctpInfo = terminusManager.toMctpInfo(tid);
     const std::string terminusEid =
         mctpInfo ? std::to_string(std::get<0>(*mctpInfo)) : "unknown";
-    for (auto numericSensor : numericSensors)
+    for (auto& numericSensor : numericSensors)
     {
-        numericSensor->handleErrGetSensorReading();
+        numericSensor->updateReading(false, false,
+                                     std::numeric_limits<double>::quiet_NaN());
         if (numericSensor->clearThresholdAlarms())
         {
             lg2::info(
@@ -2651,17 +2660,18 @@ void Terminus::setOffline()
         }
     }
 
-    for (auto numericEffecter : numericEffecters)
+    for (auto& numericEffecter : numericEffecters)
     {
         numericEffecter->handleErrGetNumericEffecterValue();
     }
 
-    for (auto stateSensor : stateSensors)
+    for (auto& stateSensor : stateSensors)
     {
         stateSensor->handleErrGetSensorReading();
+        stateSensor->setAvailable(false);
     }
 
-    for (auto stateEffecter : stateEffecters)
+    for (auto& stateEffecter : stateEffecters)
     {
         stateEffecter->handleErrGetStateEffecterStates();
     }

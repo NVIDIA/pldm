@@ -3213,6 +3213,49 @@ TEST_F(TerminusTest, setOfflineClearsThresholdAlarms)
     EXPECT_FALSE(sensor->thresholdFatalIntf->hardShutdownAlarmHigh());
 }
 
+TEST_F(TerminusTest, setOfflineThenOnlineUpdatesSensorAvailability)
+{
+    std::string uuid("00000000-0000-0000-0000-0000000000CA");
+    Terminus terminus(0xCA, 1 << PLDM_BASE | 1 << PLDM_PLATFORM, uuid,
+                      terminusManager);
+
+    std::string sensorName{"offline_online_sensor"};
+    std::string associationPath{
+        "/xyz/openbmc_project/inventory/system/chassis/chassis0"};
+    const std::shared_ptr<NumericSensor> numericSensor =
+        std::make_shared<NumericSensor>(terminus.getTid(), false,
+                                        makeNumericSensorValuePdrStruct(0x36),
+                                        sensorName, associationPath, nullptr);
+    const std::shared_ptr<StateSensor> stateSensor =
+        std::make_shared<StateSensor>(terminus.getTid(), false, 0x37,
+                                      makeSimpleStateSetInfo(), nullptr,
+                                      associationPath, nullptr);
+    terminus.numericSensors.emplace_back(numericSensor);
+    terminus.stateSensors.emplace_back(stateSensor);
+
+    numericSensor->updateReading(true, true, 42);
+    EXPECT_TRUE(numericSensor->isAvailable());
+    EXPECT_TRUE(numericSensor->isFunctional());
+    EXPECT_TRUE(stateSensor->isAvailable());
+    EXPECT_TRUE(stateSensor->isFunctional());
+
+    terminus.setOffline();
+    EXPECT_FALSE(numericSensor->isAvailable());
+    EXPECT_FALSE(numericSensor->isFunctional());
+    EXPECT_TRUE(std::isnan(numericSensor->getReading()));
+    EXPECT_FALSE(stateSensor->isAvailable());
+    EXPECT_FALSE(stateSensor->isFunctional());
+
+    // Back online: available again, but functional only after the next
+    // successful read
+    terminus.setOnline();
+    EXPECT_TRUE(numericSensor->isAvailable());
+    EXPECT_FALSE(numericSensor->isFunctional());
+    EXPECT_TRUE(std::isnan(numericSensor->getReading()));
+    EXPECT_TRUE(stateSensor->isAvailable());
+    EXPECT_FALSE(stateSensor->isFunctional());
+}
+
 TEST_F(TerminusTest, nvidiaEnergyCountOemPdrCoverage)
 {
     constexpr uint16_t sensorId = 0x91;

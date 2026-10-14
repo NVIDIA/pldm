@@ -492,6 +492,10 @@ class Terminus
      * process */
     TerminusResumptionStatus resumptionStatus{};
 
+    /** @brief Whether the terminus is offline: set by setOffline(), cleared
+     *  by setOnline() */
+    bool offline = false;
+
     /** @brief set the terminus to online state */
     void setOnline();
 
