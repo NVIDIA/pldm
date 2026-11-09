@@ -28,7 +28,9 @@
 #include <sdeventplus/event.hpp>
 
 #include <cmath>
+#include <memory>
 #include <optional>
+#include <vector>
 
 namespace pldm
 {
@@ -65,7 +67,7 @@ class OemStaticPowerHintInft : public OemIntf, StaticPowerHintInft
         effecterCpuClockFrequency(*effecterCpuClockFrequency),
         effecterTemperature(*effecterTemperature),
         effecterWorkloadFactor(*effecterWorkloadFactor),
-        effecterNumberOfCores(std::move(effecterNumberOfCores)),
+        effecterNumberOfCores(effecterNumberOfCores),
         effecterPowerEstimation(*effecterPowerEstimation), verbose(verbose)
     {}
 
@@ -127,20 +129,20 @@ class OemStaticPowerHintInft : public OemIntf, StaticPowerHintInft
 
     uint32_t maxNumberOfCores() const override
     {
-        if (effecterNumberOfCores && effecterNumberOfCores->unitIntf)
+        auto cores = effecterNumberOfCores.lock();
+        if (cores && cores->unitIntf)
         {
-            return static_cast<uint32_t>(
-                effecterNumberOfCores->unitIntf->pdrMaxSettable());
+            return static_cast<uint32_t>(cores->unitIntf->pdrMaxSettable());
         }
         return 0;
     }
 
     uint32_t minNumberOfCores() const override
     {
-        if (effecterNumberOfCores && effecterNumberOfCores->unitIntf)
+        auto cores = effecterNumberOfCores.lock();
+        if (cores && cores->unitIntf)
         {
-            return static_cast<uint32_t>(
-                effecterNumberOfCores->unitIntf->pdrMinSettable());
+            return static_cast<uint32_t>(cores->unitIntf->pdrMinSettable());
         }
         return 0;
     }
@@ -192,8 +194,9 @@ class OemStaticPowerHintInft : public OemIntf, StaticPowerHintInft
 
         // NumberOfCores effecter is optional for legacy device support; only
         // range-check the argument when the effecter is actually present.
-        if (effecterNumberOfCores && (numberOfCores > maxNumberOfCores() ||
-                                      numberOfCores < minNumberOfCores()))
+        auto cores = effecterNumberOfCores.lock();
+        if (cores && (numberOfCores > maxNumberOfCores() ||
+                      numberOfCores < minNumberOfCores()))
         {
             StaticPowerHintInft::stateOfLastEstimatePower(
                 StateOfEstimatePower::InvalidArgument);
@@ -210,15 +213,34 @@ class OemStaticPowerHintInft : public OemIntf, StaticPowerHintInft
         StaticPowerHintInft::valid(false, true);
         StaticPowerHintInft::stateOfLastEstimatePower(
             StateOfEstimatePower::InProgress);
-        auto& [scope, rcOpt] = estimationTaskHandle.emplace();
-        exec::start_detached(
-            stdexec::on(stdexec::inline_scheduler{},
-                        estimationTask(cpuClockFrequency, workloadFactor,
-                                       temperature, numberOfCores) |
-                            stdexec::then([&](int rc) { rcOpt.emplace(rc); })));
+        estimationTaskHandle.emplace();
+        exec::start_detached(stdexec::on(
+            stdexec::inline_scheduler{},
+            estimationTaskDetached(
+                {effecterPowerEstimation.shared_from_this(),
+                 effecterCpuClockFrequency.shared_from_this(),
+                 effecterWorkloadFactor.shared_from_this(),
+                 effecterTemperature.shared_from_this(), cores},
+                cpuClockFrequency, workloadFactor, temperature,
+                numberOfCores)));
     }
 
   private:
+    /** @brief Run estimationTask and record its result while @p owners keep
+     *  the effecters it uses alive. The PowerEstimation effecter among them
+     *  owns this interface (in its oemIntfs), so this object and its
+     *  reference members stay valid until the result is recorded.
+     */
+    exec::task<void> estimationTaskDetached(
+        [[maybe_unused]] std::vector<std::shared_ptr<NumericEffecter>> owners,
+        double cpuClockFrequency, double workloadFactor, double temperature,
+        uint32_t numberOfCores)
+    {
+        int rc = co_await estimationTask(cpuClockFrequency, workloadFactor,
+                                         temperature, numberOfCores);
+        estimationTaskHandle->second.emplace(rc);
+    }
+
     exec::task<int> estimationTask(double cpuClockFrequency,
                                    double workloadFactor, double temperature,
                                    uint32_t numberOfCores)
@@ -258,10 +280,10 @@ class OemStaticPowerHintInft : public OemIntf, StaticPowerHintInft
             co_return PLDM_ERROR;
         }
 
-        if (effecterNumberOfCores)
+        if (auto cores = effecterNumberOfCores.lock())
         {
-            rc = co_await effecterNumberOfCores->setNumericEffecterValue(
-                effecterNumberOfCores->baseToRaw(numberOfCores));
+            rc = co_await cores->setNumericEffecterValue(
+                cores->baseToRaw(numberOfCores));
             if (rc)
             {
                 StaticPowerHintInft::stateOfLastEstimatePower(
@@ -297,10 +319,12 @@ class OemStaticPowerHintInft : public OemIntf, StaticPowerHintInft
     NumericEffecter& effecterCpuClockFrequency;
     NumericEffecter& effecterTemperature;
     NumericEffecter& effecterWorkloadFactor;
-    /** @brief Optional NumberOfCores effecter; null when the device doesn't
+    /** @brief Optional NumberOfCores effecter; empty when the device doesn't
      *  expose one. Legacy devices without this effecter are silently tolerated.
+     *  Weak: an owning pointer would keep the effecter's use count above one,
+     *  so the teardown reference waits would always run to their timeout.
      */
-    std::shared_ptr<NumericEffecter> effecterNumberOfCores;
+    std::weak_ptr<NumericEffecter> effecterNumberOfCores;
     NumericEffecter& effecterPowerEstimation;
 
     /** @brief coroutine handle of estimationTask */

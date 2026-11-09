@@ -16,6 +16,7 @@
  */
 #pragma once
 
+#include "common/keep_alive.hpp"
 #include "platform-mc/state_effecter.hpp"
 #include "platform-mc/state_set.hpp"
 
@@ -110,8 +111,10 @@ class CpuDiagnosticsRefreshEffecterIntf : public CpuDiagnosticsRefreshStateIntf
             // Trigger the effecter to request data collection
             exec::start_detached(stdexec::on(
                 stdexec::inline_scheduler{},
-                effecter.setStateEffecterStates(
-                    compId, PLDM_STATE_SET_CPU_DIAG_REFRESH_REQUESTED)));
+                utils::keepAlive(
+                    effecter.shared_from_this(),
+                    effecter.setStateEffecterStates(
+                        compId, PLDM_STATE_SET_CPU_DIAG_REFRESH_REQUESTED))));
         }
         // Auto-clear the refresh flag after triggering
         return TriggerIntf::refresh(false);
@@ -162,10 +165,10 @@ class StateSetCpuDiagnosticsRefresh : public StateSet
         setDefaultValue();
 
         // Opt-in periodic self-trigger (used by the LinkBWTelemetry effecter):
-        // the HMC drives collection by asserting Refresh once at init and then
-        // every 30 s, so SatMC gathers PCIe link-BW data and emits the 0xF4
-        // event. Other CpuDiagnostics refreshers stay on-demand (autoRefresh
-        // defaults to false).
+        // the HMC drives collection by asserting Refresh every 30 s, so SatMC
+        // gathers PCIe link-BW data and emits the 0xF4 event. Other
+        // CpuDiagnostics refreshers stay on-demand (autoRefresh defaults to
+        // false).
         if (autoRefresh && effecter != nullptr)
         {
             using RefreshTimer =
@@ -174,7 +177,7 @@ class StateSetCpuDiagnosticsRefresh : public StateSet
                 sdeventplus::Event::get_default(),
                 [this](RefreshTimer&) { triggerRefresh(); },
                 std::chrono::seconds(refreshIntervalSeconds));
-            triggerRefresh(); // initial collection at init
+            // No trigger here: the owning effecter is still being constructed.
         }
     }
 

@@ -17,6 +17,7 @@
 #pragma once
 
 #include "../state_set.hpp"
+#include "common/keep_alive.hpp"
 
 #include <exec/start_detached.hpp>
 #include <xyz/openbmc_project/Control/Boot/ClearNonVolatileVariables/server.hpp>
@@ -75,9 +76,11 @@ class ClearNonVolatileVariablesEffecterIntf :
             requestState = PLDM_STATESET_BOOT_REQUEST_NORMAL;
         }
 
-        exec::start_detached(
-            stdexec::on(stdexec::inline_scheduler{},
-                        effecter.setStateEffecterStates(compId, requestState)));
+        exec::start_detached(stdexec::on(
+            stdexec::inline_scheduler{},
+            utils::keepAlive(
+                effecter.shared_from_this(),
+                effecter.setStateEffecterStates(compId, requestState))));
         return value;
     }
 

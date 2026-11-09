@@ -1201,30 +1201,47 @@ exec::task<int> EventManager::processTelemetryRediscoveryEvent(tid_t tid)
         // by the priority / round-robin lists, so both must reach use_count==1
         // (held only by their owning vector) before clear() so destructors —
         // and the D-Bus unregistration they trigger — run immediately.
+        // Effecters too: the polling loop holds the effecter it is reading,
+        // and a detached effecter operation (a D-Bus setter) holds its
+        // effecter until its PLDM request completes.
         constexpr int maxRetries = 30;              // Up to 15 seconds
         constexpr uint64_t retryDelayUsec = 500000; // 500ms per check
         bool allReferencesReleased = false;
 
         for (int retry = 0; retry < maxRetries; ++retry)
         {
-            int sensorsWithExtraRefs = 0;
+            int objectsWithExtraRefs = 0;
 
             for (const auto& sensor : terminus->numericSensors)
             {
                 if (sensor && sensor.use_count() > 1)
                 {
-                    sensorsWithExtraRefs++;
+                    objectsWithExtraRefs++;
                 }
             }
             for (const auto& sensor : terminus->stateSensors)
             {
                 if (sensor && sensor.use_count() > 1)
                 {
-                    sensorsWithExtraRefs++;
+                    objectsWithExtraRefs++;
+                }
+            }
+            for (const auto& effecter : terminus->numericEffecters)
+            {
+                if (effecter && effecter.use_count() > 1)
+                {
+                    objectsWithExtraRefs++;
+                }
+            }
+            for (const auto& effecter : terminus->stateEffecters)
+            {
+                if (effecter && effecter.use_count() > 1)
+                {
+                    objectsWithExtraRefs++;
                 }
             }
 
-            if (sensorsWithExtraRefs == 0)
+            if (objectsWithExtraRefs == 0)
             {
                 allReferencesReleased = true;
                 break;
@@ -1233,8 +1250,8 @@ exec::task<int> EventManager::processTelemetryRediscoveryEvent(tid_t tid)
             if (retry % 4 == 0)
             {
                 lg2::info(
-                    "Waiting for polling coroutine to release sensor references: {COUNT} sensor(s) still in use",
-                    "COUNT", sensorsWithExtraRefs);
+                    "Waiting for sensor and effecter references to be released: {COUNT} object(s) still in use",
+                    "COUNT", objectsWithExtraRefs);
             }
 
             co_await timer::Sleep(terminusManager.getEvent(), retryDelayUsec,
@@ -1244,7 +1261,7 @@ exec::task<int> EventManager::processTelemetryRediscoveryEvent(tid_t tid)
         if (!allReferencesReleased)
         {
             lg2::error(
-                "Timed out waiting for sensor references to be released after {TIME}s for tid={TID}",
+                "Timed out waiting for sensor and effecter references to be released after {TIME}s for tid={TID}",
                 "TIME", maxRetries * 500 / 1000, "TID", tid);
         }
 
@@ -1573,28 +1590,44 @@ exec::task<void> EventManager::quiesceSensorPolling(
     // Wait until the polling coroutine drops its in-flight references so that
     // erasing the objects afterwards runs their destructors (and the D-Bus
     // unregistration) immediately. Both numeric and state sensors can be held
-    // by the polling lists.
+    // by the polling lists. Effecters too: the polling loop holds the
+    // effecter it is reading, and a detached effecter operation (a D-Bus
+    // setter) holds its effecter until its PLDM request completes.
     constexpr int maxRetries = 30;              // Up to 15 seconds
     constexpr uint64_t retryDelayUsec = 500000; // 500ms per check
     for (int retry = 0; retry < maxRetries; ++retry)
     {
-        int sensorsWithExtraRefs = 0;
+        int objectsWithExtraRefs = 0;
         for (const auto& sensor : terminus->numericSensors)
         {
             if (sensor && sensor.use_count() > 1)
             {
-                sensorsWithExtraRefs++;
+                objectsWithExtraRefs++;
             }
         }
         for (const auto& sensor : terminus->stateSensors)
         {
             if (sensor && sensor.use_count() > 1)
             {
-                sensorsWithExtraRefs++;
+                objectsWithExtraRefs++;
+            }
+        }
+        for (const auto& effecter : terminus->numericEffecters)
+        {
+            if (effecter && effecter.use_count() > 1)
+            {
+                objectsWithExtraRefs++;
+            }
+        }
+        for (const auto& effecter : terminus->stateEffecters)
+        {
+            if (effecter && effecter.use_count() > 1)
+            {
+                objectsWithExtraRefs++;
             }
         }
 
-        if (sensorsWithExtraRefs == 0)
+        if (objectsWithExtraRefs == 0)
         {
             break;
         }
@@ -1602,8 +1635,8 @@ exec::task<void> EventManager::quiesceSensorPolling(
         if (retry % 4 == 0)
         {
             lg2::info(
-                "quiesceSensorPolling: {COUNT} sensor(s) still in use for tid={TID}",
-                "COUNT", sensorsWithExtraRefs, "TID", tid);
+                "quiesceSensorPolling: {COUNT} object(s) still in use for tid={TID}",
+                "COUNT", objectsWithExtraRefs, "TID", tid);
         }
 
         co_await timer::Sleep(terminusManager.getEvent(), retryDelayUsec,

@@ -129,6 +129,7 @@ tests = [
     'numeric_effecter_test',
     'pcore_dump_test',
     'state_effecter_test',
+    'pldm_effecter_teardown_uaf_test',
     'state_sensor_test',
     'state_set_nvidia_internal_test',
     'state_set_test',

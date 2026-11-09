@@ -18,13 +18,14 @@
 
 #include "libpldm/platform.h"
 
+#include "common/keep_alive.hpp"
 #include "common/types.hpp"
 #include "common/utils.hpp"
 #include "platform-mc/errors.hpp"
 #include "platform-mc/numeric_effecter.hpp"
 #include "platform-mc/numeric_effecter_base_unit.hpp"
 
-#include <exec/async_scope.hpp>
+#include <exec/start_detached.hpp>
 #include <sdbusplus/server/object.hpp>
 #include <xyz/openbmc_project/Sensor/Value/server.hpp>
 
@@ -87,11 +88,6 @@ class NumericEffecterValueInft :
         EffecterValueIntf::minValue(minVal);
     }
 
-    ~NumericEffecterValueInft() override
-    {
-        stdexec::sync_wait(setValueScope.on_empty());
-    }
-
     void pdrMaxSettable(double max) override
     {
         NumericEffecterBaseUnit::maxValue = max;
@@ -146,15 +142,15 @@ class NumericEffecterValueInft :
             throw errors::InvalidArgument("Value", "Out of range");
         }
 
-        setValueScope.spawn(
-            effecter.setNumericEffecterValue(effecter.baseToRaw(newValue)) |
-            stdexec::then([](int) {}));
+        exec::start_detached(
+            stdexec::on(stdexec::inline_scheduler{},
+                        utils::keepAlive(effecter.shared_from_this(),
+                                         effecter.setNumericEffecterValue(
+                                             effecter.baseToRaw(newValue)))));
         return EffecterValueIntf::value();
     }
 
   private:
-    exec::async_scope setValueScope;
-
     static std::optional<SensorUnit> getMirrorSensorUnit(
         NumericEffecter& effecter)
     {

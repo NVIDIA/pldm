@@ -31,6 +31,8 @@
 #include <xyz/openbmc_project/State/Decorator/Availability/server.hpp>
 #include <xyz/openbmc_project/State/Decorator/OperationalStatus/server.hpp>
 
+#include <memory>
+
 namespace pldm
 {
 namespace platform_mc
@@ -65,7 +67,7 @@ using InventoryDecoratorAreaIntf = sdbusplus::server::object_t<
  * This class handles sensor reading updated by sensor manager and export
  * status to D-Bus interface.
  */
-class NumericEffecter
+class NumericEffecter : public std::enable_shared_from_this<NumericEffecter>
 {
   public:
     NumericEffecter(const tid_t tid, const bool effecterDisabled,

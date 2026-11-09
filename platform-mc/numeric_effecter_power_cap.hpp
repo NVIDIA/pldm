@@ -18,6 +18,7 @@
 
 #include "libpldm/platform.h"
 
+#include "common/keep_alive.hpp"
 #include "common/types.hpp"
 #include "platform-mc/errors.hpp"
 #include "platform-mc/numeric_effecter_base_unit.hpp"
@@ -103,9 +104,11 @@ class NumericEffecterWattInft : public NumericEffecterBaseUnit, PowerCapInft
         checkSettable(value);
 
         double newValue = value;
-        exec::start_detached(stdexec::on(
-            stdexec::inline_scheduler{},
-            effecter.setNumericEffecterValue(effecter.baseToRaw(newValue))));
+        exec::start_detached(
+            stdexec::on(stdexec::inline_scheduler{},
+                        utils::keepAlive(effecter.shared_from_this(),
+                                         effecter.setNumericEffecterValue(
+                                             effecter.baseToRaw(newValue)))));
         return PowerCapInft::powerCap();
     }
 
@@ -132,7 +135,9 @@ class NumericEffecterWattInft : public NumericEffecterBaseUnit, PowerCapInft
         // NOLINTBEGIN(clang-analyzer-cplusplus.NewDeleteLeaks)
         exec::start_detached(stdexec::on(
             stdexec::inline_scheduler{},
-            effecter.setNumericEffecterValue(effecter.baseToRaw(newValue)) |
+            utils::keepAlive(effecter.shared_from_this(),
+                             effecter.setNumericEffecterValue(
+                                 effecter.baseToRaw(newValue))) |
                 stdexec::then([done](int rc) { callDone(done, rc); }) |
                 stdexec::upon_error([done](auto&&) {
                     callDone(done, PLDM_ERROR);
@@ -155,9 +160,10 @@ class NumericEffecterWattInft : public NumericEffecterBaseUnit, PowerCapInft
         {
             newState = EFFECTER_OPER_STATE_DISABLED;
         }
-        exec::start_detached(
-            stdexec::on(stdexec::inline_scheduler{},
-                        effecter.setNumericEffecterEnable(newState)));
+        exec::start_detached(stdexec::on(
+            stdexec::inline_scheduler{},
+            utils::keepAlive(effecter.shared_from_this(),
+                             effecter.setNumericEffecterEnable(newState))));
         return PowerCapInft::powerCapEnable();
     }
 

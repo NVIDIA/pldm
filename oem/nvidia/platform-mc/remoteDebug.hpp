@@ -18,6 +18,7 @@
 
 #include "libpldm/oem/nvidia/state_set_oem_nvidia.h"
 
+#include "common/keep_alive.hpp"
 #include "platform-mc/numeric_effecter.hpp"
 #include "platform-mc/oem_base.hpp"
 #include "platform-mc/state_effecter.hpp"
@@ -208,18 +209,20 @@ class OemRemoteDebugIntf : public OemIntf, public RemoteDebugIntf
 
     uint32_t timeout(uint32_t value, bool skipSignal) override
     {
-        exec::start_detached(
-            stdexec::on(stdexec::inline_scheduler{},
-                        numericEffecter.setNumericEffecterValue(
-                            numericEffecter.baseToRaw(value))));
+        exec::start_detached(stdexec::on(
+            stdexec::inline_scheduler{},
+            utils::keepAlive(numericEffecter.shared_from_this(),
+                             numericEffecter.setNumericEffecterValue(
+                                 numericEffecter.baseToRaw(value)))));
         return RemoteDebugIntf::timeout(value, skipSignal);
     }
 
     uint32_t timeout() const override
     {
-        exec::start_detached(
-            stdexec::on(stdexec::inline_scheduler{},
-                        numericEffecter.getNumericEffecterValue()));
+        exec::start_detached(stdexec::on(
+            stdexec::inline_scheduler{},
+            utils::keepAlive(numericEffecter.shared_from_this(),
+                             numericEffecter.getNumericEffecterValue())));
         return numericEffecter.rawToBase(numericEffecter.getValue());
     }
 
@@ -246,9 +249,11 @@ class OemRemoteDebugIntf : public OemIntf, public RemoteDebugIntf
                                   PLDM_STATE_SET_DEBUG_STATE_ENABLED};
         }
 
-        exec::start_detached(
-            stdexec::on(stdexec::inline_scheduler{},
-                        stateEffecter.setStateEffecterStates(stateField)));
+        exec::start_detached(stdexec::on(
+            stdexec::inline_scheduler{},
+            utils::keepAlive(
+                stateEffecter.shared_from_this(),
+                stateEffecter.setStateEffecterStates(std::move(stateField)))));
     }
 
     void disable(std::vector<DebugPolicy> debugPolicy) override
@@ -275,9 +280,11 @@ class OemRemoteDebugIntf : public OemIntf, public RemoteDebugIntf
                                   PLDM_STATE_SET_DEBUG_STATE_DISABLED};
         }
 
-        exec::start_detached(
-            stdexec::on(stdexec::inline_scheduler{},
-                        stateEffecter.setStateEffecterStates(stateField)));
+        exec::start_detached(stdexec::on(
+            stdexec::inline_scheduler{},
+            utils::keepAlive(
+                stateEffecter.shared_from_this(),
+                stateEffecter.setStateEffecterStates(std::move(stateField)))));
     }
 
     uint8_t toCompId(DebugPolicy value)

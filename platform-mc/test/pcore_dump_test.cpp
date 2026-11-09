@@ -30,6 +30,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <format>
 #include <limits>
 #include <string>
 #include <vector>
@@ -124,14 +125,14 @@ class TestPCoreDump : public ::testing::Test
     /** @brief Build an effecter carrying the given PDR, named so that its
      *  object path is the one the trigger is discovered on.
      */
-    std::unique_ptr<NumericEffecter> makeEffecter(
+    std::shared_ptr<NumericEffecter> makeEffecter(
         std::shared_ptr<pldm_numeric_effecter_value_pdr> pdr,
         const std::string& name = "ProcessorModule_0_OOBPcoreDump_0")
     {
         std::string effecterName{name};
         std::string inventoryPath{
             "/xyz/openbmc_project/inventory/system/chassis/chassis0"};
-        return std::make_unique<NumericEffecter>(
+        return std::make_shared<NumericEffecter>(
             testTid, false, pdr, effecterName, inventoryPath, terminusManager);
     }
 
@@ -189,6 +190,44 @@ TEST_F(TestPCoreDump, refusesCreateDumpWhenPdrBoundsAreNotPopulated)
     EXPECT_THROW(intf.createDump(3), Unavailable);
     // Nothing was put on the wire.
     EXPECT_TRUE(terminusManager.responseMsgs.empty());
+}
+
+/** Limits that are populated but still give no enforceable selector range
+ *  -- a negative lower limit, or no whole selector between the limits -- are
+ *  treated like missing ones: nothing is advertised and every selector is
+ *  refused before any traffic.
+ */
+TEST_F(TestPCoreDump, refusesCreateDumpWhenPdrBoundsAreUnusable)
+{
+    // unitModifier -1: settable -5..60 is -0.5..6. Rounded inwards that is
+    // 0..6, so only the negative lower limit makes it unusable.
+    auto negativePdr = makePCoreDumpPdr(0x0847, 0, 60, 1.0f, 0.0f, -1);
+    negativePdr->effecter_data_size = PLDM_EFFECTER_DATA_SIZE_SINT32;
+    negativePdr->range_field_format = PLDM_RANGE_FIELD_FORMAT_SINT32;
+    negativePdr->min_settable.value_s32 = -5;
+    negativePdr->max_settable.value_s32 = 60;
+    auto negative =
+        makeEffecter(negativePdr, "ProcessorModule_0_OOBPcoreDump_1");
+
+    // unitModifier -1: settable 22..28 is 2.2..2.8, no whole selector.
+    auto noWhole =
+        makeEffecter(makePCoreDumpPdr(0x0848, 22, 28, 1.0f, 0.0f, -1),
+                     "ProcessorModule_0_OOBPcoreDump_2");
+
+    queueSuccessfulSet();
+    int index = 0;
+    for (auto* effecter : {negative.get(), noWhole.get()})
+    {
+        SCOPED_TRACE(index);
+        std::string path =
+            std::format("{}_unusable_{}", testObjectPath, index++);
+        OemPCoreDumpIntf intf(bus, path.c_str(), *effecter);
+        EXPECT_EQ(0u, intf.minPCoreId());
+        EXPECT_EQ(0u, intf.maxPCoreId());
+        EXPECT_THROW(intf.createDump(2), Unavailable);
+    }
+    // Nothing reached the wire: both queued responses are still there.
+    EXPECT_EQ(2u, terminusManager.responseMsgs.size());
 }
 
 /** Selectors outside the advertised range are rejected before any traffic. */
@@ -407,6 +446,32 @@ TEST(PCoreDumpAssociation, toleratesAGenericEdgeAlreadyOnTheCpu)
     auto result = withPCoreDumpCpuAssociation(assocs, testCpuPath);
 
     ASSERT_EQ(2u, result.size());
+    EXPECT_EQ(1u, countCpuEdges(result));
+}
+
+/** Only the (forward, reverse) pair identifies the CPU edge: an edge that
+ *  shares just its forward name is another edge, and is kept.
+ */
+TEST(PCoreDumpAssociation, keepsAnEdgeSharingOnlyTheForwardName)
+{
+    const auto other = edge(pcoreDumpCpuForward, "all_controls", testBoardPath);
+
+    auto result = withPCoreDumpCpuAssociation({other}, testCpuPath);
+
+    ASSERT_EQ(2u, result.size());
+    EXPECT_EQ(other, result.front());
+    EXPECT_EQ(1u, countCpuEdges(result));
+}
+
+/** The mirror case: an edge that shares just the reverse name is kept too. */
+TEST(PCoreDumpAssociation, keepsAnEdgeSharingOnlyTheReverseName)
+{
+    const auto other = edge("chassis", pcoreDumpCpuReverse, testBoardPath);
+
+    auto result = withPCoreDumpCpuAssociation({other}, testCpuPath);
+
+    ASSERT_EQ(2u, result.size());
+    EXPECT_EQ(other, result.front());
     EXPECT_EQ(1u, countCpuEdges(result));
 }
 
