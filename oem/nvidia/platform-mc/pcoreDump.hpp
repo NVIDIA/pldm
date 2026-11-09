@@ -193,21 +193,29 @@ class OemPCoreDumpIntf : public OemIntf, public PCoreDumpIntf
         // has no other D-Bus surface either -- it reaches the journal here and
         // the collector sees it as a collection that produced no payload.
         stdexec::start_detached(
-            effecter.setNumericEffecterValue(
-                effecter.baseToRaw(static_cast<double>(pcoreId))) |
-                stdexec::then([this, pcoreId](int rc) {
-                    if (rc == PLDM_SUCCESS)
-                    {
-                        return;
-                    }
-                    lg2::error(
-                        "PCoreDump: set of selector {ID} on tid {TID} failed, rc={RC}. No payload will arrive; the caller sees a collection timeout",
-                        "ID", pcoreId, "TID", effecter.tid, "RC", rc);
-                }),
+            createDumpDetached(effecter.shared_from_this(),
+                               effecter.baseToRaw(static_cast<double>(pcoreId)),
+                               pcoreId),
             exec::default_task_context<void>(exec::inline_scheduler{}));
     }
 
   private:
+    /** @brief Send the selector and journal a non-SUCCESS completion. The
+     *  by-value self parameter keeps the effecter alive for the operation.
+     */
+    static exec::task<void> createDumpDetached(
+        std::shared_ptr<NumericEffecter> self, double rawValue,
+        uint64_t pcoreId)
+    {
+        int rc = co_await self->setNumericEffecterValue(rawValue);
+        if (rc != PLDM_SUCCESS)
+        {
+            lg2::error(
+                "PCoreDump: set of selector {ID} on tid {TID} failed, rc={RC}. No payload will arrive; the caller sees a collection timeout",
+                "ID", pcoreId, "TID", self->tid, "RC", rc);
+        }
+    }
+
     /** @brief Whether the effecter is in a state worth dispatching to.
      *
      *  Deliberately phrased as "reject the known-bad" rather than "require

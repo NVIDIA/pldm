@@ -255,14 +255,14 @@ exec::task<int> StateEffecter::setStateEffecterStates(uint8_t cmpId,
     std::vector<set_effecter_state_field> stateField(cmpEffCnt,
                                                      {PLDM_NO_CHANGE, 0});
     stateField[cmpId] = {PLDM_REQUEST_SET, value};
-    rc = co_await setStateEffecterStates(stateField);
+    rc = co_await setStateEffecterStates(std::move(stateField));
     needUpdate = true;
 
     co_return rc;
 }
 
 exec::task<int> StateEffecter::setStateEffecterStates(
-    std::vector<set_effecter_state_field>& stateField)
+    std::vector<set_effecter_state_field> stateField)
 {
     uint8_t cmpEffCnt = stateSets.size();
 

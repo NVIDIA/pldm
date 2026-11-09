@@ -255,8 +255,9 @@ TEST_F(TestStateEffecter, clearNonVolatileInterfacesCoverage)
 
     std::string associationPath{
         "/xyz/openbmc_project/inventory/system/chassis/chassis3"};
-    StateEffecter effecter(3, false, 0x0901, effecterInfo, nullptr,
-                           associationPath, terminusManager);
+    auto effecter =
+        std::make_shared<StateEffecter>(3, false, 0x0901, effecterInfo, nullptr,
+                                        associationPath, terminusManager);
 
     auto& bus = pldm::utils::DBusHandler::getBus();
     ClearNonVolatileVariablesStateIntf stateIntf(
@@ -266,7 +267,7 @@ TEST_F(TestStateEffecter, clearNonVolatileInterfacesCoverage)
 
     ClearNonVolatileVariablesEffecterIntf effecterIntf(
         bus, "/xyz/openbmc_project/control/coverage/cnvv_effecter", 0,
-        effecter);
+        *effecter);
     EXPECT_TRUE(effecterIntf.clear(true));
     EXPECT_FALSE(effecterIntf.clear(false));
 }

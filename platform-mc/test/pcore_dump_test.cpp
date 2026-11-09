@@ -124,14 +124,14 @@ class TestPCoreDump : public ::testing::Test
     /** @brief Build an effecter carrying the given PDR, named so that its
      *  object path is the one the trigger is discovered on.
      */
-    std::unique_ptr<NumericEffecter> makeEffecter(
+    std::shared_ptr<NumericEffecter> makeEffecter(
         std::shared_ptr<pldm_numeric_effecter_value_pdr> pdr,
         const std::string& name = "ProcessorModule_0_OOBPcoreDump_0")
     {
         std::string effecterName{name};
         std::string inventoryPath{
             "/xyz/openbmc_project/inventory/system/chassis/chassis0"};
-        return std::make_unique<NumericEffecter>(
+        return std::make_shared<NumericEffecter>(
             testTid, false, pdr, effecterName, inventoryPath, terminusManager);
     }
 

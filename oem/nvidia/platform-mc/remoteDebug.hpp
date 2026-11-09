@@ -18,6 +18,7 @@
 
 #include "libpldm/oem/nvidia/state_set_oem_nvidia.h"
 
+#include "common/keep_alive.hpp"
 #include "platform-mc/numeric_effecter.hpp"
 #include "platform-mc/oem_base.hpp"
 #include "platform-mc/state_effecter.hpp"
@@ -208,8 +209,9 @@ class OemRemoteDebugIntf : public OemIntf, public RemoteDebugIntf
     uint32_t timeout(uint32_t value, bool skipSignal) override
     {
         stdexec::start_detached(
-            numericEffecter.setNumericEffecterValue(
-                numericEffecter.baseToRaw(value)),
+            utils::keepAlive(numericEffecter.shared_from_this(),
+                             numericEffecter.setNumericEffecterValue(
+                                 numericEffecter.baseToRaw(value))),
             exec::default_task_context<void>(exec::inline_scheduler{}));
         return RemoteDebugIntf::timeout(value, skipSignal);
     }
@@ -217,7 +219,8 @@ class OemRemoteDebugIntf : public OemIntf, public RemoteDebugIntf
     uint32_t timeout() const override
     {
         stdexec::start_detached(
-            numericEffecter.getNumericEffecterValue(),
+            utils::keepAlive(numericEffecter.shared_from_this(),
+                             numericEffecter.getNumericEffecterValue()),
             exec::default_task_context<void>(exec::inline_scheduler{}));
         return numericEffecter.rawToBase(numericEffecter.getValue());
     }
@@ -246,7 +249,9 @@ class OemRemoteDebugIntf : public OemIntf, public RemoteDebugIntf
         }
 
         stdexec::start_detached(
-            stateEffecter.setStateEffecterStates(stateField),
+            utils::keepAlive(
+                stateEffecter.shared_from_this(),
+                stateEffecter.setStateEffecterStates(std::move(stateField))),
             exec::default_task_context<void>(exec::inline_scheduler{}));
     }
 
@@ -275,7 +280,9 @@ class OemRemoteDebugIntf : public OemIntf, public RemoteDebugIntf
         }
 
         stdexec::start_detached(
-            stateEffecter.setStateEffecterStates(stateField),
+            utils::keepAlive(
+                stateEffecter.shared_from_this(),
+                stateEffecter.setStateEffecterStates(std::move(stateField))),
             exec::default_task_context<void>(exec::inline_scheduler{}));
     }
 

@@ -29,6 +29,7 @@
 #include <xyz/openbmc_project/State/Decorator/Availability/server.hpp>
 #include <xyz/openbmc_project/State/Decorator/OperationalStatus/server.hpp>
 
+#include <memory>
 #include <vector>
 
 class TestStateEffecter;
@@ -57,7 +58,7 @@ using StateType = sdbusplus::xyz::openbmc_project::State::Decorator::server::
  * This class handles pldm state effecter and export
  * status to D-Bus interface.
  */
-class StateEffecter
+class StateEffecter : public std::enable_shared_from_this<StateEffecter>
 {
   public:
     friend class ::TestStateEffecter;
@@ -118,9 +119,12 @@ class StateEffecter
 
     /** @brief Sending setStateEffecterStates command for the effecter
      *
+     *  @param[in] stateField - one entry per composite effecter. Taken by
+     *  value: the coroutine frame owns it, so a detached caller's vector
+     *  cannot dangle.
      */
     exec::task<int> setStateEffecterStates(
-        std::vector<set_effecter_state_field>& stateField);
+        std::vector<set_effecter_state_field> stateField);
 
     /** @brief Terminus ID of the PLDM Terminus which the sensor belongs to */
     uint8_t tid;

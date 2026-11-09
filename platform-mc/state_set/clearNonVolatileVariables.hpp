@@ -17,6 +17,7 @@
 #pragma once
 
 #include "../state_set.hpp"
+#include "common/keep_alive.hpp"
 
 #include <xyz/openbmc_project/Control/Boot/ClearNonVolatileVariables/server.hpp>
 
@@ -75,7 +76,9 @@ class ClearNonVolatileVariablesEffecterIntf :
         }
 
         stdexec::start_detached(
-            effecter.setStateEffecterStates(compId, requestState),
+            utils::keepAlive(
+                effecter.shared_from_this(),
+                effecter.setStateEffecterStates(compId, requestState)),
             exec::default_task_context<void>(exec::inline_scheduler{}));
         return value;
     }

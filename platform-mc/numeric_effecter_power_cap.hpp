@@ -18,6 +18,7 @@
 
 #include "libpldm/platform.h"
 
+#include "common/keep_alive.hpp"
 #include "common/types.hpp"
 #include "platform-mc/errors.hpp"
 #include "platform-mc/numeric_effecter_base_unit.hpp"
@@ -103,7 +104,9 @@ class NumericEffecterWattInft : public NumericEffecterBaseUnit, PowerCapInft
 
         double newValue = value;
         stdexec::start_detached(
-            effecter.setNumericEffecterValue(effecter.baseToRaw(newValue)),
+            utils::keepAlive(
+                effecter.shared_from_this(),
+                effecter.setNumericEffecterValue(effecter.baseToRaw(newValue))),
             exec::default_task_context<void>(exec::inline_scheduler{}));
         return PowerCapInft::powerCap();
     }
@@ -130,7 +133,9 @@ class NumericEffecterWattInft : public NumericEffecterBaseUnit, PowerCapInft
         // positive, the state owns and frees the copies).
         // NOLINTBEGIN(clang-analyzer-cplusplus.NewDeleteLeaks)
         stdexec::start_detached(
-            effecter.setNumericEffecterValue(effecter.baseToRaw(newValue)) |
+            utils::keepAlive(effecter.shared_from_this(),
+                             effecter.setNumericEffecterValue(
+                                 effecter.baseToRaw(newValue))) |
                 stdexec::then([done](int rc) { callDone(done, rc); }) |
                 stdexec::upon_error([done](auto&&) {
                     callDone(done, PLDM_ERROR);
@@ -155,7 +160,8 @@ class NumericEffecterWattInft : public NumericEffecterBaseUnit, PowerCapInft
             newState = EFFECTER_OPER_STATE_DISABLED;
         }
         stdexec::start_detached(
-            effecter.setNumericEffecterEnable(newState),
+            utils::keepAlive(effecter.shared_from_this(),
+                             effecter.setNumericEffecterEnable(newState)),
             exec::default_task_context<void>(exec::inline_scheduler{}));
         return PowerCapInft::powerCapEnable();
     }

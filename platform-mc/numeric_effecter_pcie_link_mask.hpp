@@ -27,6 +27,8 @@
 #include <xyz/openbmc_project/Common/Device/error.hpp>
 #include <xyz/openbmc_project/Common/error.hpp>
 
+#include <memory>
+
 namespace pldm
 {
 namespace platform_mc
@@ -134,7 +136,7 @@ class NumericEffecterPcieLinkMask :
         }
 
         stdexec::start_detached(
-            setEffecterValue(effecter, value),
+            setEffecterValueDetached(effecter.shared_from_this(), value),
             exec::default_task_context<void>(exec::inline_scheduler{}));
         return LinkEnableMaskIntf::enableMask();
     }
@@ -143,19 +145,19 @@ class NumericEffecterPcieLinkMask :
     /** @brief Send the 64-bit SetNumericEffecterValue and surface a
      *  non-SUCCESS completion code.
      *
-     *  @param[in] effecter - the owning NumericEffecter
+     *  @param[in] self - the owning NumericEffecter, held for the operation
      *  @param[in] value - mask value to set
      */
-    static exec::task<void> setEffecterValue(NumericEffecter& effecter,
-                                             uint64_t value)
+    static exec::task<void> setEffecterValueDetached(
+        std::shared_ptr<NumericEffecter> self, uint64_t value)
     {
-        auto rc = co_await effecter.setNumericEffecterValue(
-            static_cast<double>(value));
+        auto rc =
+            co_await self->setNumericEffecterValue(static_cast<double>(value));
         if (rc != PLDM_SUCCESS)
         {
             lg2::error(
                 "EnableMask write failed on terminus, cc={CC}, path={PATH}",
-                "CC", rc, "PATH", effecter.path);
+                "CC", rc, "PATH", self->path);
         }
         co_return;
     }

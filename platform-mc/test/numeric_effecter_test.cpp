@@ -598,11 +598,11 @@ TEST_F(TestNumericEffecter, powerCapSetAndEnablePathCoverage)
     auto pdr =
         makeNumericEffecterValuePdr(0x0C01, PLDM_EFFECTER_DATA_SIZE_UINT8,
                                     PLDM_SENSOR_UNIT_WATTS, PLDM_ENTITY_PROC);
-    NumericEffecter effecter(tid, false, pdr, effecterName, inventoryPath,
-                             terminusManager);
+    auto effecter = std::make_shared<NumericEffecter>(
+        tid, false, pdr, effecterName, inventoryPath, terminusManager);
 
     auto* wattIntf =
-        dynamic_cast<NumericEffecterWattInft*>(effecter.unitIntf.get());
+        dynamic_cast<NumericEffecterWattInft*>(effecter->unitIntf.get());
     ASSERT_NE(wattIntf, nullptr);
     wattIntf->pdrMinSettable(5);
     wattIntf->pdrMaxSettable(150);

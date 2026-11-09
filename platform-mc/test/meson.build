@@ -64,6 +64,7 @@ tests = [
     'event_manager_test',
     'pcore_dump_test',
     'state_effecter_test',
+    'pldm_effecter_teardown_uaf_test',
     'state_sensor_test',
 ]
 
