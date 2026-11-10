@@ -17,6 +17,7 @@
 #include "common/test/mocked_utils.hpp"
 #include "common/types.hpp"
 
+#include <libpldm/firmware_update.h>
 #include <systemd/sd-bus-protocol.h>
 
 #include <cstdint>
@@ -71,7 +72,7 @@ TEST(Entry, Basic)
     EXPECT_CALL(sdbusMock, sd_bus_emit_object_added(IsNull(), StrEq(objPath)))
         .Times(1);
 
-    Entry entry(busMock, objPath, version, swId, "NVIDIA");
+    Entry entry(busMock, objPath, version, swId, "NVIDIA", false);
 }
 
 TEST(Entry, BasicEntryCreateAssociation)
@@ -105,7 +106,7 @@ TEST(Entry, BasicEntryCreateAssociation)
                 return 0;
             });
 
-    Entry entry(busMock, objPath, version, swId, "NVIDIA");
+    Entry entry(busMock, objPath, version, swId, "NVIDIA", false);
     entry.createAssociation(fwdAssociation, revAssociation, swObjectPath1);
     entry.createUpdateableAssociation(swObjectPath2);
 }
@@ -1005,4 +1006,185 @@ TEST(ManagerCoverage, CreateDownstreamEntriesAppliesDeviceMeta)
         manager.downstreamInventoryMap.at(std::make_pair(otherEid, 0));
     EXPECT_EQ(noEidMeta->manufacturer(), "NVIDIA");
     EXPECT_EQ(noEidMeta->associations().size(), 1U);
+}
+
+TEST(Issu, SupportedFollowsTheSelfContainedActivationBit)
+{
+    EXPECT_FALSE(isIssuSupported(0));
+    EXPECT_TRUE(isIssuSupported(1 << PLDM_ACTIVATION_SELF_CONTAINED));
+    EXPECT_FALSE(isIssuSupported(1 << PLDM_ACTIVATION_AUTOMATIC));
+    EXPECT_FALSE(isIssuSupported(1 << PLDM_ACTIVATION_SYSTEM_REBOOT));
+    EXPECT_TRUE(isIssuSupported((1 << PLDM_ACTIVATION_AUTOMATIC) |
+                                (1 << PLDM_ACTIVATION_SELF_CONTAINED) |
+                                (1 << PLDM_ACTIVATION_AC_POWER_CYCLE)));
+}
+
+TEST(Issu, EntryExposesSupportedAndUpdatesItInPlace)
+{
+    ::testing::NiceMock<sdbusplus::SdBusMock> sdbusMock;
+    auto busMock = sdbusplus::get_mocked_new(&sdbusMock);
+    const std::string objPath{"/xyz/openbmc_project/software/HGX_FW_GPU_0"};
+
+    Entry capable(busMock, objPath, "1.0", "0x0001", "NVIDIA", true);
+    EXPECT_TRUE(capable.supported());
+    // One call refreshes the version and the flag
+    capable.refresh("1.1", false);
+    EXPECT_EQ(capable.version(), "1.1");
+    EXPECT_FALSE(capable.supported());
+    capable.refresh("1.2", true);
+    EXPECT_EQ(capable.version(), "1.2");
+    EXPECT_TRUE(capable.supported());
+
+    Entry plain(busMock, objPath + "_1", "1.0", "0x0001", "NVIDIA", false);
+    EXPECT_FALSE(plain.supported());
+}
+
+TEST(Issu, CreateEntrySetsSupportedFromGetFirmwareParameters)
+{
+    ::testing::NiceMock<sdbusplus::SdBusMock> sdbusMock;
+    auto busMock = sdbusplus::get_mocked_new(&sdbusMock);
+    const UUID uuid{"ad4c8360-c54c-11eb-8529-0242ac130003"};
+    dbus::MctpInterfaces mctpInterfaces{
+        {uuid, {{"xyz.openbmc_project.Common.UUID", {{"UUID", uuid}}}}}};
+
+    ComponentInfoMap componentInfoMap{
+        {testEid,
+         {{std::make_pair(testCompClassification1, testCompIdentifier1),
+           std::make_tuple(
+               testCompClassificationIndex1, CompVersion{"v1.0"},
+               static_cast<uint16_t>(1 << PLDM_ACTIVATION_SELF_CONTAINED))},
+          {std::make_pair(testCompClassification2, testCompIdentifier2),
+           std::make_tuple(
+               testCompClassificationIndex2, CompVersion{"v2.0"},
+               static_cast<uint16_t>(1 << PLDM_ACTIVATION_AUTOMATIC))}}}};
+    ComponentNameMap componentNameMap{
+        {testEid,
+         {{testCompIdentifier1, "HGX_FW_GPU_0"},
+          {testCompIdentifier2, "HGX_FW_ERoT_GPU_0"}}}};
+    FirmwareInventoryInfo fwInventoryInfo{};
+    Manager manager(busMock, fwInventoryInfo, componentInfoMap,
+                    componentNameMap, downstreamComponentInfoMap,
+                    downstreamDeviceNameMap);
+
+    manager.createEntry(testEid, uuid, mctpInterfaces);
+
+    ASSERT_EQ(manager.firmwareInventoryMap.size(), 2U);
+    const auto& gpu = manager.firmwareInventoryMap.at(
+        std::make_pair(testEid, testCompIdentifier1));
+    const auto& erot = manager.firmwareInventoryMap.at(
+        std::make_pair(testEid, testCompIdentifier2));
+    EXPECT_TRUE(gpu->supported());
+    EXPECT_EQ(gpu->version(), "v1.0");
+    EXPECT_FALSE(erot->supported());
+
+    // The next GetFirmwareParameters (post-activation refresh, window
+    // close, OEM event) re-reads both Version and Supported in place
+    componentInfoMap.at(testEid).at(
+        std::make_pair(testCompClassification1, testCompIdentifier1)) =
+        std::make_tuple(testCompClassificationIndex1, CompVersion{"v1.1"},
+                        static_cast<uint16_t>(0));
+    componentInfoMap.at(testEid).at(
+        std::make_pair(testCompClassification2, testCompIdentifier2)) =
+        std::make_tuple(
+            testCompClassificationIndex2, CompVersion{"v2.0"},
+            static_cast<uint16_t>(1 << PLDM_ACTIVATION_SELF_CONTAINED));
+    manager.updateFWVersion(testEid);
+
+    ASSERT_EQ(manager.firmwareInventoryMap.size(), 2U);
+    EXPECT_FALSE(gpu->supported());
+    EXPECT_EQ(gpu->version(), "v1.1");
+    EXPECT_TRUE(erot->supported());
+
+    // A second discovery of the same endpoint refreshes the existing object
+    componentInfoMap.at(testEid).at(
+        std::make_pair(testCompClassification1, testCompIdentifier1)) =
+        std::make_tuple(
+            testCompClassificationIndex1, CompVersion{"v1.2"},
+            static_cast<uint16_t>(1 << PLDM_ACTIVATION_SELF_CONTAINED));
+    manager.createEntry(testEid, uuid, mctpInterfaces);
+    ASSERT_EQ(manager.firmwareInventoryMap.size(), 2U);
+    EXPECT_TRUE(manager.firmwareInventoryMap
+                    .at(std::make_pair(testEid, testCompIdentifier1))
+                    ->supported());
+    EXPECT_EQ(manager.firmwareInventoryMap
+                  .at(std::make_pair(testEid, testCompIdentifier1))
+                  ->version(),
+              "v1.2");
+}
+
+TEST(Issu, DownstreamEntriesCarrySupportedAndRefreshIt)
+{
+    ::testing::NiceMock<sdbusplus::SdBusMock> sdbusMock;
+    auto busMock = sdbusplus::get_mocked_new(&sdbusMock);
+
+    ComponentInfoMap componentInfoMap{};
+    ComponentNameMap componentNameMap{};
+    FirmwareInventoryInfo fwInventoryInfo{};
+    DownstreamComponentInfoMap downstreamInfo{
+        {testEid,
+         {{0, std::make_tuple(
+                  CompVersion{"1.0"},
+                  static_cast<uint16_t>(1 << PLDM_ACTIVATION_SELF_CONTAINED))},
+          {1, std::make_tuple(CompVersion{"1.0"}, uint16_t{0})}}}};
+    DownstreamDeviceFwInvNameMap nameMap{
+        {testEid, {{0, "FDP_Transceiver_0"}, {1, "FDP_Transceiver_1"}}}};
+    Manager manager(busMock, fwInventoryInfo, componentInfoMap,
+                    componentNameMap, downstreamInfo, nameMap);
+
+    manager.createDownstreamEntries(testEid);
+    ASSERT_EQ(manager.downstreamInventoryMap.size(), 2U);
+    EXPECT_TRUE(manager.downstreamInventoryMap.at(std::make_pair(testEid, 0))
+                    ->supported());
+    EXPECT_FALSE(manager.downstreamInventoryMap.at(std::make_pair(testEid, 1))
+                     ->supported());
+
+    downstreamInfo.at(testEid).at(0) =
+        std::make_tuple(CompVersion{"2.0"}, uint16_t{0});
+    downstreamInfo.at(testEid).at(1) = std::make_tuple(
+        CompVersion{"1.0"},
+        static_cast<uint16_t>(1 << PLDM_ACTIVATION_SELF_CONTAINED));
+    manager.createDownstreamEntries(testEid);
+    ASSERT_EQ(manager.downstreamInventoryMap.size(), 2U);
+    const auto& first =
+        manager.downstreamInventoryMap.at(std::make_pair(testEid, 0));
+    EXPECT_FALSE(first->supported());
+    EXPECT_EQ(first->version(), "2.0");
+    EXPECT_TRUE(manager.downstreamInventoryMap.at(std::make_pair(testEid, 1))
+                    ->supported());
+}
+
+TEST(Issu, UpdateEntryRefreshesSupported)
+{
+    ::testing::NiceMock<sdbusplus::SdBusMock> sdbusMock;
+    auto busMock = sdbusplus::get_mocked_new(&sdbusMock);
+    const UUID uuid{"ad4c8360-c54c-11eb-8529-0242ac130003"};
+    dbus::MctpInterfaces mctpInterfaces{
+        {uuid, {{"xyz.openbmc_project.Common.UUID", {{"UUID", uuid}}}}}};
+    const auto compKey =
+        std::make_pair(testCompClassification1, testCompIdentifier1);
+    ComponentInfoMap componentInfoMap{
+        {testEid,
+         {{compKey,
+           std::make_tuple(testCompClassificationIndex1, CompVersion{"v1.0"},
+                           static_cast<uint16_t>(0))}}}};
+    ComponentNameMap componentNameMap{
+        {testEid, {{testCompIdentifier1, "HGX_FW_GPU_0"}}}};
+    FirmwareInventoryInfo fwInventoryInfo{};
+    Manager manager(busMock, fwInventoryInfo, componentInfoMap,
+                    componentNameMap, downstreamComponentInfoMap,
+                    downstreamDeviceNameMap);
+    manager.createEntry(testEid, uuid, mctpInterfaces);
+    const auto& gpu = manager.firmwareInventoryMap.at(
+        std::make_pair(testEid, testCompIdentifier1));
+    ASSERT_FALSE(gpu->supported());
+
+    // The refresh of a discovered endpoint re-reads Supported in place
+    componentInfoMap.at(testEid).at(compKey) = std::make_tuple(
+        testCompClassificationIndex1, CompVersion{"v1.1"},
+        static_cast<uint16_t>(1 << PLDM_ACTIVATION_SELF_CONTAINED));
+    manager.updateEntry(testEid, uuid, mctpInterfaces);
+
+    ASSERT_EQ(manager.firmwareInventoryMap.size(), 1U);
+    EXPECT_TRUE(gpu->supported());
+    EXPECT_EQ(gpu->version(), "v1.1");
 }

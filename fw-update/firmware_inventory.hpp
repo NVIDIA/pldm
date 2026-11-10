@@ -19,6 +19,9 @@
 #include "common/types.hpp"
 #include "common/utils.hpp"
 
+#include <libpldm/firmware_update.h>
+
+#include <com/nvidia/Software/ISSU/server.hpp>
 #include <sdbusplus/server.hpp>
 #include <sdbusplus/server/object.hpp>
 #include <xyz/openbmc_project/Association/Definitions/server.hpp>
@@ -37,9 +40,10 @@ using AssociationIntf =
     sdbusplus::xyz::openbmc_project::Association::server::Definitions;
 using DecoratorAssetIntf =
     sdbusplus::xyz::openbmc_project::Inventory::Decorator::server::Asset;
+using IssuIntf = sdbusplus::server::com::nvidia::software::ISSU;
 
 using Ifaces = sdbusplus::server::object::object<VersionIntf, AssociationIntf,
-                                                 DecoratorAssetIntf>;
+                                                 DecoratorAssetIntf, IssuIntf>;
 
 /** @class Entry
  *
@@ -49,6 +53,9 @@ using Ifaces = sdbusplus::server::object::object<VersionIntf, AssociationIntf,
  *  a) xyz.openbmc_project.Software.Version
  *  b) xyz.openbmc_project.Association.Definitions
  *  c) xyz.openbmc_project.Inventory.Decorator.Asset
+ *  d) com.nvidia.Software.ISSU (Supported: bit 1, self-contained,
+ *     of the component's ComponentActivationMethods from the last
+ *     GetFirmwareParameters)
  */
 class Entry : public Ifaces
 {
@@ -72,10 +79,12 @@ class Entry : public Ifaces
      *                     property unset; bmcweb only surfaces SoftwareId on
      *                     Redfish when it is non-empty.
      *  @param[in] manufacturer - Manufacturer string
+     *  @param[in] issuSupported - Initial value of the
+     *             ISSU.Supported property
      */
     explicit Entry(sdbusplus::bus_t& bus, const std::string& objPath,
                    const std::string& versionStr, const std::string& swId,
-                   const std::string& manufacturer);
+                   const std::string& manufacturer, bool issuSupported);
 
     /** @brief Create association {"software_version", "updateable"} between
      * software version object and "/xyz/openbmc_project/software"
@@ -99,7 +108,41 @@ class Entry : public Ifaces
      *  @param[in] version - Version string
      */
     void setVersion(const std::string& versionStr);
+
+    /** @brief Update the entry from a re-read of GetFirmwareParameters;
+     *         emits PropertiesChanged for what changed
+     *
+     *  @param[in] versionStr - Version string
+     *  @param[in] issuSupported - true when ComponentActivationMethods
+     *                             carries the self-contained bit
+     */
+    void refresh(const std::string& versionStr, bool issuSupported);
 };
+
+/** @brief Whether a component's ComponentActivationMethods carries the
+ *         self-contained activation method (bit 1)
+ *
+ *  @param[in] activationMethods - ComponentActivationMethods of the component
+ *                                 from GetFirmwareParameters
+ */
+constexpr bool isIssuSupported(CompActivationMethods activationMethods)
+{
+    return activationMethods & (1 << PLDM_ACTIVATION_SELF_CONTAINED);
+}
+
+/** @brief Whether a component record from GetFirmwareParameters or
+ *         GetDownstreamFirmwareParameters carries the self-contained
+ *         activation method
+ *
+ *  @param[in] compInfo - component record of a firmware device or of a
+ *                        downstream device
+ */
+template <typename Info>
+constexpr bool isIssuSupported(const Info& compInfo)
+    requires requires { std::get<CompActivationMethods>(compInfo); }
+{
+    return isIssuSupported(std::get<CompActivationMethods>(compInfo));
+}
 
 /** @class Manager
  *

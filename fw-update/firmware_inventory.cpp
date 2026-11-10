@@ -28,13 +28,14 @@ namespace pldm::fw_update::fw_inventory
 
 Entry::Entry(sdbusplus::bus_t& bus, const std::string& objPath,
              const std::string& versionStr, const std::string& swId,
-             const std::string& manufacturer) :
+             const std::string& manufacturer, bool issuSupported) :
     Ifaces(bus, objPath.c_str(), action::defer_emit)
 {
     Ifaces::version(versionStr, true);
     Ifaces::purpose(VersionPurpose::Other, true);
     Ifaces::softwareId(swId, true);
     Ifaces::manufacturer(manufacturer, true);
+    Ifaces::supported(issuSupported, true);
     Ifaces::emit_object_added();
 }
 
@@ -60,6 +61,12 @@ void Entry::createAssociation(const std::string fwdAssociation,
 void Entry::setVersion(const std::string& versionStr)
 {
     Ifaces::version(versionStr, false);
+}
+
+void Entry::refresh(const std::string& versionStr, bool issuSupported)
+{
+    setVersion(versionStr);
+    Ifaces::supported(issuSupported, false);
 }
 
 Manager::Manager(sdbusplus::bus_t& bus,
@@ -124,7 +131,7 @@ void Manager::createDownstreamEntries(pldm::eid eid)
         if (auto existing = downstreamInventoryMap.find(key);
             existing != downstreamInventoryMap.end())
         {
-            existing->second->setVersion(version);
+            existing->second->refresh(version, isIssuSupported(compInfo));
             lg2::info(
                 "Refreshed downstream software D-Bus object: path={PATH}, version={VERSION}",
                 "PATH", swBasePath + "/" + nameIt->second, "VERSION", version);
@@ -135,8 +142,8 @@ void Manager::createDownstreamEntries(pldm::eid eid)
         // property on Redfish when it is non-empty, and downstream devices
         // were decided not to expose it there.
         const std::string objPath = swBasePath + "/" + nameIt->second;
-        auto entry =
-            std::make_unique<Entry>(bus, objPath, version, "", manufacturer);
+        auto entry = std::make_unique<Entry>(
+            bus, objPath, version, "", manufacturer, isIssuSupported(compInfo));
         entry->createUpdateableAssociation(swBasePath);
         if (assocs != nullptr)
         {
@@ -248,7 +255,8 @@ void Manager::createEntry(pldm::eid eid, const pldm::UUID& uuid,
                     std::make_pair(eid, compKey.second));
                 existing != firmwareInventoryMap.end())
             {
-                existing->second->setVersion(std::get<CompVersion>(compInfo));
+                existing->second->refresh(std::get<CompVersion>(compInfo),
+                                          isIssuSupported(compInfo));
 
                 lg2::info(
                     "Refreshed software D-Bus object (EM config): path={PATH}, component_id={ID}, version={VERSION}",
@@ -259,7 +267,7 @@ void Manager::createEntry(pldm::eid eid, const pldm::UUID& uuid,
 
             auto entry = std::make_unique<Entry>(
                 bus, objPath, std::get<CompVersion>(compInfo), swId,
-                compObjManufacturer);
+                compObjManufacturer, isIssuSupported(compInfo));
             entry->createUpdateableAssociation(swBasePath);
 
             lg2::info(
@@ -302,8 +310,8 @@ void Manager::createEntry(pldm::eid eid, const pldm::UUID& uuid,
                         std::make_pair(eid, compKey.second));
                     existing != firmwareInventoryMap.end())
                 {
-                    existing->second->setVersion(
-                        std::get<CompVersion>(compInfo));
+                    existing->second->refresh(std::get<CompVersion>(compInfo),
+                                              isIssuSupported(compInfo));
 
                     lg2::info(
                         "Refreshed software D-Bus object: component_id={ID}, version={VERSION}",
@@ -333,7 +341,7 @@ void Manager::createEntry(pldm::eid eid, const pldm::UUID& uuid,
 
                     auto entry = std::make_unique<Entry>(
                         bus, objPath, std::get<CompVersion>(compInfo), swId,
-                        compObjManufacturer);
+                        compObjManufacturer, isIssuSupported(compInfo));
                     entry->createUpdateableAssociation(swBasePath);
 
                     lg2::info(
@@ -384,7 +392,8 @@ void Manager::createEntry(pldm::eid eid, const pldm::UUID& uuid,
                     std::make_pair(eid, compKey.second));
                 existing != firmwareInventoryMap.end())
             {
-                existing->second->setVersion(std::get<1>(compInfo));
+                existing->second->refresh(std::get<1>(compInfo),
+                                          isIssuSupported(compInfo));
                 continue;
             }
 
@@ -393,7 +402,8 @@ void Manager::createEntry(pldm::eid eid, const pldm::UUID& uuid,
 
             auto swId = std::format("0x{:04X}", compKey.second);
             auto entry = std::make_unique<Entry>(
-                bus, objPath, std::get<1>(compInfo), swId, "NVIDIA");
+                bus, objPath, std::get<1>(compInfo), swId, "NVIDIA",
+                isIssuSupported(compInfo));
             entry->createUpdateableAssociation(swBasePath);
 
             lg2::info(
@@ -427,7 +437,8 @@ void Manager::updateEntry(pldm::eid eid,
         if (auto inventoryEntry = firmwareInventoryMap.find(key);
             inventoryEntry != firmwareInventoryMap.end())
         {
-            inventoryEntry->second->setVersion(std::get<1>(compInfo));
+            inventoryEntry->second->refresh(std::get<1>(compInfo),
+                                            isIssuSupported(compInfo));
 
             lg2::info(
                 "Updated firmware inventory: EID={EID}, component_id={ID}, version={VERSION}",
@@ -456,7 +467,8 @@ void Manager::updateFWVersion(pldm::eid eid)
             if (auto inventoryEntry = firmwareInventoryMap.find(key);
                 inventoryEntry != firmwareInventoryMap.end())
             {
-                inventoryEntry->second->setVersion(std::get<1>(compInfo));
+                inventoryEntry->second->refresh(std::get<1>(compInfo),
+                                                isIssuSupported(compInfo));
             }
         }
     }
