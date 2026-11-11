@@ -27,6 +27,7 @@
 #include <xyz/openbmc_project/Software/Activation/server.hpp>
 #include <xyz/openbmc_project/Software/ActivationProgress/server.hpp>
 
+#include <set>
 #include <unordered_map>
 
 namespace pldm
@@ -73,6 +74,8 @@ struct OtherDeviceUpdateActivation
     std::string uuid;
     Server::Activation::Activations activationState;
     Server::Activation::RequestedActivations requestedActivation;
+    /** @brief UpdaterType is Recovery: not reported as awaiting activation */
+    bool isRecovery = false;
 };
 
 /**
@@ -83,6 +86,8 @@ struct ComponentMap
 {
     std::string version;
     std::string componentName;
+    /** @brief Target Item Updater's UpdaterType is Recovery */
+    bool isRecovery = false;
 };
 
 constexpr const uint8_t forceUpdateBit =
@@ -405,6 +410,9 @@ class OtherDeviceUpdateManager
      */
     std::map<std::pair<UUID, SKU>, std::pair<std::string, std::string>>
         otherDeviceDescriptorMap;
+
+    /** @brief Recovery Item Updater paths from buildDeviceDescriptorMap() */
+    std::set<std::string> recoveryUpdaterPaths;
 
     /**
      * @brief Indicates image process state by item updater

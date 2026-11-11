@@ -31,6 +31,7 @@
 #include <boost/uuid/uuid_generators.hpp>
 #include <boost/uuid/uuid_io.hpp>
 #include <com/nvidia/Software/UpdateTimeout/common.hpp>
+#include <com/nvidia/Software/UpdaterType/common.hpp>
 #include <phosphor-logging/lg2.hpp>
 #include <xyz/openbmc_project/Common/FilePath/server.hpp>
 #include <xyz/openbmc_project/Common/UUID/server.hpp>
@@ -61,6 +62,8 @@ constexpr auto updateTimeoutInterface =
     sdbusplus::common::com::nvidia::software::UpdateTimeout::interface;
 constexpr auto updateTimeoutProperty = sdbusplus::common::com::nvidia::
     software::UpdateTimeout::property_names::timeout;
+
+using UpdaterType = sdbusplus::common::com::nvidia::software::UpdaterType;
 
 pldm::utils::DBusHandlerInterface&
     OtherDeviceUpdateManager::defaultDbusHandler()
@@ -144,7 +147,15 @@ void OtherDeviceUpdateManager::onActivationChangedMsg(
     if (otherDevices.find(objPath) != otherDevices.end())
     {
         if (otherDevices[objPath]->activationState ==
-            Server::Activation::Activations::Active)
+                Server::Activation::Activations::Active &&
+            otherDevices[objPath]->isRecovery)
+        {
+            // Recovery resets the device: keep it out of AwaitToActivate.
+            updateManager->updateOtherDeviceCompletion(
+                otherDevices[objPath]->uuid, true);
+        }
+        else if (otherDevices[objPath]->activationState ==
+                 Server::Activation::Activations::Active)
         {
             /*
              * Conditions to add awaitToActivate message for Non PLDM Components
@@ -286,6 +297,10 @@ void OtherDeviceUpdateManager::interfaceAdded(sdbusplus::message::message& m)
                             path,
                             std::make_unique<OtherDeviceUpdateActivation>());
                         otherDevices[path]->uuid = uuid;
+                        const auto mapping = uuidMappings.find(uuid);
+                        otherDevices[path]->isRecovery =
+                            mapping != uuidMappings.end() &&
+                            mapping->second.isRecovery;
                         activationMatches.emplace_back(
                             bus,
                             MatchRules::propertiesChanged(
@@ -491,7 +506,8 @@ TransferPackageState OtherDeviceUpdateManager::txSingleComponent(
             .substr(0, 8);
 
     const auto& version = std::get<7>(componentImageInfo);
-    uuidMappings[uuid] = {version, std::filesystem::path(objPath).filename()};
+    uuidMappings[uuid] = {version, std::filesystem::path(objPath).filename(),
+                          recoveryUpdaterPaths.contains(objPath)};
 
     return txComponentImage(destinationFilePath, componentImageInfo, package,
                             packageSize);
@@ -650,6 +666,7 @@ int OtherDeviceUpdateManager::getNumberOfProcessedImages()
 exec::task<void> OtherDeviceUpdateManager::buildDeviceDescriptorMap()
 {
     otherDeviceDescriptorMap.clear();
+    recoveryUpdaterPaths.clear();
 
     const std::string uuidIface{
         sdbusplus::xyz::openbmc_project::Common::server::UUID::interface};
@@ -716,6 +733,20 @@ exec::task<void> OtherDeviceUpdateManager::buildDeviceDescriptorMap()
                 std::filesystem::path(filePath).parent_path().string();
 
             otherDeviceDescriptorMap[{uuid, sku}] = {dirPath, objPathStr};
+
+            if (std::find(interfaces.begin(), interfaces.end(),
+                          UpdaterType::interface) != interfaces.end())
+            {
+                const auto type =
+                    co_await pldm::utils::coGetDbusProperty<std::string>(
+                        objPathStr, UpdaterType::property_names::type,
+                        UpdaterType::interface, serviceName);
+                if (type == sdbusplus::message::convert_to_string(
+                                UpdaterType::Types::Recovery))
+                {
+                    recoveryUpdaterPaths.insert(objPathStr);
+                }
+            }
 
             if (!sku.empty())
             {

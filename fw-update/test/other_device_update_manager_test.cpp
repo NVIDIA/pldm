@@ -572,6 +572,163 @@ TEST_F(OtherDeviceUpdateManagerTest, interfaceAddedAddsTrackedOtherDevice)
     EXPECT_NO_THROW({ otherDeviceUpdateManager.interfaceAdded(msg); });
     EXPECT_TRUE(otherDeviceUpdateManager.otherDevices.contains(objPath));
     EXPECT_TRUE(otherDeviceUpdateManager.isImageFileProcessed.contains(uuid));
+    // Target Item Updater not cached as recovery: standard updater
+    EXPECT_FALSE(otherDeviceUpdateManager.otherDevices[objPath]->isRecovery);
+}
+
+TEST_F(OtherDeviceUpdateManagerTest, interfaceAddedMarksRecoveryItemUpdater)
+{
+    MockdBusHandler dbusHandler;
+    EXPECT_CALL(dbusHandler,
+                getSubTreePaths(testing::_, testing::_, testing::_))
+        .WillRepeatedly(testing::Return(std::vector<std::string>{}));
+
+    OtherDeviceUpdateManager otherDeviceUpdateManager(
+        busMock, &updateManager, updatePolicyTargets, dbusHandler);
+    otherDeviceUpdateManager.startWatchingInterfaceAddition();
+    ASSERT_NE(otherDeviceUpdateManager.interfaceAddedMatch, nullptr);
+
+    const std::string objPath =
+        "/xyz/openbmc_project/software/other/recovery_entry";
+    const std::string uuid = "11223344556677889900AABBCCDDEEFF";
+    otherDeviceUpdateManager.uuidMappings[uuid] = {"3.0", "CompRecovery", true};
+
+    // InterfacesAdded carries only the UUID; the type comes from the cache.
+    pldm::dbus::PropertyMap uuidProperties;
+    uuidProperties.emplace("UUID", uuid);
+    pldm::dbus::InterfaceMap interfaces;
+    interfaces.emplace("xyz.openbmc_project.Common.UUID", uuidProperties);
+
+    auto rawBus = sdbusplus::bus::new_default();
+    auto msg = rawBus.new_method_call("org.test",
+                                      "/xyz/openbmc_project/software/other",
+                                      "org.test.Interface", "Method");
+    msg.append(sdbusplus::object_path(objPath), interfaces);
+    sealAndRewind(msg);
+
+    EXPECT_NO_THROW({ otherDeviceUpdateManager.interfaceAdded(msg); });
+    ASSERT_TRUE(otherDeviceUpdateManager.otherDevices.contains(objPath));
+    EXPECT_TRUE(otherDeviceUpdateManager.otherDevices[objPath]->isRecovery);
+}
+
+TEST_F(OtherDeviceUpdateManagerTest,
+       buildDeviceDescriptorMapCachesRecoveryUpdaters)
+{
+    const std::string updaterTypeIface = "com.nvidia.Software.UpdaterType";
+    const std::string recoveryPath =
+        "/xyz/openbmc_project/software/other/recovery_updater";
+    const std::string standardPath =
+        "/xyz/openbmc_project/software/other/standard_updater";
+    const std::string noTypePath =
+        "/xyz/openbmc_project/software/other/no_type_updater";
+
+    pldm::utils::dbusAsyncMock::getSubTree =
+        [&](const std::string&, int,
+            const pldm::dbus::Interfaces&) -> pldm::utils::GetSubTreeResponse {
+        const std::vector<std::string> withType{
+            "xyz.openbmc_project.Common.UUID",
+            "xyz.openbmc_project.Common.FilePath", updaterTypeIface};
+        return {{recoveryPath, {{"com.nvidia.Recovery", withType}}},
+                {standardPath, {{"com.nvidia.Standard", withType}}},
+                {noTypePath,
+                 {{"com.nvidia.NoType",
+                   {"xyz.openbmc_project.Common.UUID",
+                    "xyz.openbmc_project.Common.FilePath"}}}}};
+    };
+    int typeReads = 0;
+    pldm::utils::dbusAsyncMock::getProperty =
+        [&](const std::string& path, const std::string& property,
+            const std::string& interface,
+            const std::string&) -> pldm::utils::PropertyValue {
+        if (property == "UUID")
+        {
+            return std::string{"UUID_"} +
+                   std::filesystem::path(path).filename().string();
+        }
+        if (property == "Path")
+        {
+            return otherDeviceTempPathString("updater/na.img");
+        }
+        EXPECT_EQ(interface, updaterTypeIface);
+        EXPECT_NE(path, noTypePath);
+        ++typeReads;
+        return std::string{path == recoveryPath
+                               ? "com.nvidia.Software.UpdaterType.Types."
+                                 "Recovery"
+                               : "com.nvidia.Software.UpdaterType.Types."
+                                 "Standard"};
+    };
+
+    OtherDeviceUpdateManager otherDeviceUpdateManager(busMock, &updateManager,
+                                                      updatePolicyTargets);
+    stdexec::sync_wait(otherDeviceUpdateManager.buildDeviceDescriptorMap());
+
+    EXPECT_EQ(typeReads, 2);
+    EXPECT_EQ(otherDeviceUpdateManager.recoveryUpdaterPaths,
+              std::set<std::string>{recoveryPath});
+
+    // The flag follows the target Item Updater into uuidMappings.
+    std::string packageStr("ABCD");
+    const auto* package = reinterpret_cast<const uint8_t*>(packageStr.data());
+    const ComponentImageInfo compImageInfo{10, 100, 0xFFFFFFFF,       0, 0,
+                                           0,  4,   "VersionRecovery"};
+    auto rootDir = std::filesystem::temp_directory_path() /
+                   "pldm_other_device_recovery_cache";
+    std::filesystem::create_directories(rootDir);
+    otherDeviceUpdateManager.txSingleComponent(
+        rootDir.string(), compImageInfo, package, packageStr.size(),
+        recoveryPath, "RECOVERYUUID");
+    otherDeviceUpdateManager.txSingleComponent(
+        rootDir.string(), compImageInfo, package, packageStr.size(),
+        standardPath, "STANDARDUUID");
+    EXPECT_TRUE(
+        otherDeviceUpdateManager.uuidMappings["RECOVERYUUID"].isRecovery);
+    EXPECT_FALSE(
+        otherDeviceUpdateManager.uuidMappings["STANDARDUUID"].isRecovery);
+    std::filesystem::remove_all(rootDir);
+}
+
+TEST_F(OtherDeviceUpdateManagerTest,
+       onActivationChangedMsgActiveRecoveryOmitsComponentName)
+{
+    OtherDeviceUpdateManager otherDeviceUpdateManager(busMock, &updateManager,
+                                                      updatePolicyTargets);
+    const std::string objPath =
+        "/xyz/openbmc_project/software/other/recovery_active";
+    const std::string uuid = "UUID_RECOVERY_ACTIVE";
+
+    auto tracked = std::make_unique<OtherDeviceUpdateActivation>();
+    tracked->uuid = uuid;
+    tracked->activationState = Server::Activation::Activations::Ready;
+    tracked->requestedActivation =
+        Server::Activation::RequestedActivations::None;
+    tracked->isRecovery = true;
+    otherDeviceUpdateManager.otherDevices[objPath] = std::move(tracked);
+    otherDeviceUpdateManager.uuidMappings[uuid] = {"1.0", "CompRecovery"};
+    // No target filtering: a standard updater would be listed here.
+    otherDeviceUpdateManager.targets.clear();
+
+    updateManager.deviceUpdaterMap.emplace(0x1, nullptr);
+    updateManager.totalNumComponentUpdates = 2;
+    updateManager.compUpdateCompletedCount = 0;
+    updateManager.otherDeviceComponents[uuid] = true;
+    updateManager.listCompNames.clear();
+
+    pldm::dbus::PropertyMap properties;
+    properties.emplace(
+        "Activation",
+        std::string("xyz.openbmc_project.Software.Activation.Activations."
+                    "Active"));
+    auto rawBus = sdbusplus::bus::new_default();
+    auto msg = rawBus.new_method_call("org.test", objPath.c_str(),
+                                      "org.test.Interface", "Method");
+    msg.append(std::string(Server::Activation::interface), properties);
+    sealAndRewind(msg);
+
+    EXPECT_NO_THROW({ otherDeviceUpdateManager.onActivationChangedMsg(msg); });
+    EXPECT_TRUE(updateManager.otherDeviceCompleted.contains(uuid));
+    EXPECT_TRUE(updateManager.otherDeviceCompleted[uuid]);
+    EXPECT_TRUE(updateManager.listCompNames.empty());
 }
 
 TEST_F(OtherDeviceUpdateManagerTest,
@@ -595,9 +752,10 @@ TEST_F(OtherDeviceUpdateManagerTest,
     const std::string timeoutInterface = "com.nvidia.Software.UpdateTimeout";
 
     pldm::utils::dbusAsyncMock::getServiceMap =
-        [&](const std::string& path,
-            const pldm::dbus::Interfaces&) -> pldm::utils::MapperServiceMap {
-        if (path == pathNoIface)
+        [&](const std::string& path, const pldm::dbus::Interfaces& ifaces)
+        -> pldm::utils::MapperServiceMap {
+        if (path == pathNoIface ||
+            ifaces != pldm::dbus::Interfaces{timeoutInterface})
         {
             // Older nvidia-code-mgmt: no UpdateTimeout interface.
             return {};
