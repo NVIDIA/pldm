@@ -1,0 +1,13 @@
+# Unit tests: the parent configuration, with a cheaper static analyzer.
+#
+# The default inlining mode (dynamic-bifurcation) explores virtual dispatch
+# through every gtest/gmock fixture and mock call, which made the analyzer
+# take 5-7 minutes per large test file. Plain C++ inlining still follows
+# direct calls and takes ~20 s on the same files.
+#
+# unix.Malloc reports leaks inside gtest/gmock's own matcher headers on test
+# code; real leaks in tests are caught by the ASan/LSan test run instead.
+InheritParentConfig: true
+Checks: '-clang-analyzer-unix.Malloc'
+CheckOptions:
+  clang-analyzer-ipa: inlining
