@@ -1,3 +1,18 @@
+openssl = dependency('openssl', required: true)
+
+requester_test_include_dirs = ['../../', '../../pldmd']
+requester_test_deps = [
+    gtest,
+    gmock,
+    libpldm_dep,
+    nlohmann_json_dep,
+    phosphor_dbus_interfaces,
+    phosphor_logging_dep,
+    sdbusplus,
+    sdeventplus,
+    openssl,
+]
+
 requester_test_sources = [
     '../mctp_endpoint_discovery.cpp',
     '../../common/utils.cpp',
@@ -23,7 +38,18 @@ if get_option('oem-nvidia').enabled()
     requester_test_sources += ['../../oem/nvidia/common/em_device.cpp']
 endif
 
-test_src = declare_dependency(sources: requester_test_sources)
+# Shared by every test below: compile once and link into each test.
+# link_whole keeps every object, after the test's own object on the link line.
+requester_test_lib = static_library(
+    'requester_test_common',
+    requester_test_sources,
+    implicit_include_directories: false,
+    include_directories: requester_test_include_dirs,
+    dependencies: requester_test_deps,
+    build_by_default: false,
+    # Not PIC, as the per-test objects were: -fPIC adds untestable EH branches.
+    pic: false,
+)
 
 tests = [
     # TEMP: disabled -- inline "just() | let_value(->exec::task<void>)" spawn
@@ -42,28 +68,16 @@ tests = [
     'mctp_endpoint_discovery_test',
 ]
 
-openssl = dependency('openssl', required: true)
-
 foreach t : tests
     test(
         t,
         executable(
             t.underscorify(),
             t + '.cpp',
+            link_whole: requester_test_lib,
             implicit_include_directories: false,
-            include_directories: ['../../', '../../pldmd'],
-            dependencies: [
-                gtest,
-                gmock,
-                libpldm_dep,
-                nlohmann_json_dep,
-                phosphor_dbus_interfaces,
-                phosphor_logging_dep,
-                sdbusplus,
-                sdeventplus,
-                test_src,
-                openssl,
-            ],
+            include_directories: requester_test_include_dirs,
+            dependencies: requester_test_deps,
         ),
         workdir: meson.current_source_dir(),
         timeout: (t == 'handler_test' or t == 'mctp_endpoint_discovery_test') ? 90 : 30,

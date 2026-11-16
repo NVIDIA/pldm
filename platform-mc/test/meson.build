@@ -50,6 +50,8 @@ dep_src_headers = ['../../requester', '../../oem/nvidia', '../../pldmd']
 
 test_cpp_args = ['-DOEM_NVIDIA']
 
+# test/meson.build builds these sources into pldmd_internal_test with its own
+# flags, so it still needs them as sources.
 test_src = declare_dependency(
     sources: dep_src_files + [
         '../terminus_manager.cpp',
@@ -61,6 +63,46 @@ test_src = declare_dependency(
         '../event_manager.cpp',
     ],
     include_directories: dep_src_headers,
+)
+
+openssl = dependency('openssl', required: true)
+
+platform_mc_test_deps = [
+    gtest,
+    gmock,
+    libpldm_dep,
+    libpldmutils,
+    nlohmann_json_dep,
+    phosphor_dbus_interfaces,
+    phosphor_logging_dep,
+    sdbusplus,
+    sdeventplus,
+    nvidia_tal,
+    openssl,
+]
+
+# The tests below share these sources and flags: compile them once and link
+# them into each test, rather than compiling every file once per test (which
+# also made clang-tidy check every file once per test). link_whole keeps
+# every object and keeps them after the test's own object on the link line,
+# as when they were sources of the test.
+platform_mc_test_sources = []
+foreach src : dep_src_files + ['../manager.cpp']
+    if src.endswith('.cpp') and src not in platform_mc_test_sources
+        platform_mc_test_sources += src
+    endif
+endforeach
+
+platform_mc_test_lib = static_library(
+    'platform_mc_test_common',
+    platform_mc_test_sources,
+    implicit_include_directories: false,
+    include_directories: dep_src_headers,
+    cpp_args: test_cpp_args,
+    dependencies: platform_mc_test_deps,
+    build_by_default: false,
+    # Not PIC, as the per-test objects were: -fPIC adds untestable EH branches.
+    pic: false,
 )
 
 tests = [
@@ -87,28 +129,15 @@ tests = [
 
 private_tests = ['oem_events_private_test', 'pcie_port_info_private_test']
 
-openssl = dependency('openssl', required: true)
-
 foreach t : tests
     test_exe = executable(
         t.underscorify(),
         t + '.cpp',
+        link_whole: platform_mc_test_lib,
         implicit_include_directories: false,
+        include_directories: dep_src_headers,
         cpp_args: test_cpp_args,
-        dependencies: [
-            gtest,
-            gmock,
-            libpldm_dep,
-            libpldmutils,
-            nlohmann_json_dep,
-            phosphor_dbus_interfaces,
-            phosphor_logging_dep,
-            sdbusplus,
-            sdeventplus,
-            test_src,
-            nvidia_tal,
-            openssl,
-        ],
+        dependencies: platform_mc_test_deps,
     )
     test(
         t,
