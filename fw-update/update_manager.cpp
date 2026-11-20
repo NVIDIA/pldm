@@ -2675,7 +2675,7 @@ software::Activation::Activations UpdateManager::activatePackage()
         std::make_unique<DebugToken>(pldm::utils::DBusHandler::getBus(), this);
     debugToken->startTokenUpdate(
         parser->getFwDeviceIDRecords(), parser->getComponentImageInfos(),
-        updater->getImageData(), updater->getImageSize());
+        updater->getImageFd(), *otherDeviceUpdateManager);
     return software::Activation::Activations::Activating;
 #endif
     startPLDMUpdate();

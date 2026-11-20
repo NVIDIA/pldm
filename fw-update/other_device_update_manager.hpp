@@ -151,6 +151,7 @@ class OtherDeviceUpdateManager
     uint64_t getMaxItemUpdaterTimeoutSec() const;
 
   private:
+    friend class DebugToken;
     static pldm::utils::DBusHandlerInterface& defaultDbusHandler();
 
     /**

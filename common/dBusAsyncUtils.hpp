@@ -197,102 +197,6 @@ struct coGetServiceMap
     {}
 };
 
-/** @struct coSetDbusProperty
- *
- * An awaitable object needed by co_await operator to set a D-Bus property.
- * Resolves the owning service via ObjectMapper.GetObject, then issues
- * Properties.Set. The co_await result is a bool: true on success, false on
- * any failure (mapper lookup, missing owner, or Set call error).
- *
- * Example:
- *   bool ok = co_await coSetDbusProperty<std::string>(
- *       objectPath, interface, property, value);
- *
- * @tparam type - property data type (must match the actual D-Bus signature)
- */
-template <typename type>
-struct coSetDbusProperty
-{
-    const std::string& objectPath;
-    const std::string& interface;
-    const std::string& property;
-    const type value;
-
-    /** @brief Result captured from the async chain. */
-    bool ret{false};
-
-    /** @brief Returning false to make await_suspend() to be called. */
-    bool await_ready() noexcept
-    {
-        return false;
-    }
-
-    /** @brief Called by co_await operator before suspending the coroutine.
-     *  Issues mapper GetObject; on success, issues Properties.Set; resumes
-     *  the coroutine when both complete (or as soon as either fails).
-     */
-    bool await_suspend(std::coroutine_handle<> handle) noexcept
-    {
-        auto& asioConnection = utils::DBusHandler::getAsioConnection();
-        using MapperResponse = std::map<std::string, std::vector<std::string>>;
-        pldm::utils::PropertyValue dbusValue{value};
-
-        asioConnection->async_method_call(
-            [resumeHandle = handle, &ret = ret, asioConnection,
-             objectPath = objectPath, interface = interface,
-             property = property,
-             dbusValue](boost::system::error_code ec, MapperResponse response) {
-                if (ec || response.empty())
-                {
-                    lg2::error(
-                        "coSetDbusProperty: mapper lookup failed for path={OBJECT_PATH} intf={INTERFACE}: {ERROR_MESSAGE}",
-                        "OBJECT_PATH", objectPath, "INTERFACE", interface,
-                        "ERROR_MESSAGE", ec.message());
-                    ret = false;
-                    resumeHandle();
-                    return;
-                }
-                auto serviceName = response.begin()->first;
-                asioConnection->async_method_call(
-                    [resumeHandle, &ret, objectPath,
-                     property](boost::system::error_code ec2) {
-                        if (ec2)
-                        {
-                            lg2::error(
-                                "coSetDbusProperty: Properties.Set failed for prop={PROPERTY} path={OBJECT_PATH}: {ERROR_MESSAGE}",
-                                "PROPERTY", property, "OBJECT_PATH", objectPath,
-                                "ERROR_MESSAGE", ec2.message());
-                            ret = false;
-                        }
-                        else
-                        {
-                            ret = true;
-                        }
-                        resumeHandle();
-                    },
-                    serviceName, objectPath, "org.freedesktop.DBus.Properties",
-                    "Set", interface, property, dbusValue);
-            },
-            mapperService, mapperPath, mapperInterface, "GetObject", objectPath,
-            std::vector<std::string>{interface});
-
-        return true;
-    }
-
-    /** @brief Called by co_await operator to retrieve the success flag. */
-    bool await_resume() const noexcept
-    {
-        return ret;
-    }
-
-    coSetDbusProperty(const std::string& objectPath,
-                      const std::string& interface, const std::string& property,
-                      type value) :
-        objectPath(objectPath), interface(interface), property(property),
-        value(std::move(value))
-    {}
-};
-
 /** @struct coGetSubtree
  *
  * An awaitable object needed by co_await operator to get service map which has
@@ -373,23 +277,18 @@ namespace dbusAsyncMock
 using PropertyGetter =
     std::function<PropertyValue(const std::string&, const std::string&,
                                 const std::string&, const std::string&)>;
-using PropertySetter =
-    std::function<bool(const std::string&, const std::string&,
-                       const std::string&, const PropertyValue&)>;
 using ServiceMapGetter = std::function<MapperServiceMap(
     const std::string&, const dbus::Interfaces&)>;
 using SubTreeGetter = std::function<GetSubTreeResponse(
     const std::string&, int, const dbus::Interfaces&)>;
 
 inline PropertyGetter getProperty;
-inline PropertySetter setProperty;
 inline ServiceMapGetter getServiceMap;
 inline SubTreeGetter getSubTree;
 
 inline void reset()
 {
     getProperty = {};
-    setProperty = {};
     getServiceMap = {};
     getSubTree = {};
 }
@@ -500,44 +399,6 @@ struct coGetSubTree
     coGetSubTree(const std::string& objectPath, int depth,
                  const dbus::Interfaces& ifaceList) :
         objectPath(objectPath), depth(depth), ifaceList(ifaceList)
-    {}
-};
-
-template <typename type>
-struct coSetDbusProperty
-{
-    const std::string& objectPath;
-    const std::string& interface;
-    const std::string& property;
-    const type value;
-
-    bool ret{true};
-
-    bool await_ready() noexcept
-    {
-        return true;
-    }
-
-    bool await_suspend([[maybe_unused]] std::coroutine_handle<> handle) noexcept
-    {
-        return true;
-    }
-
-    bool await_resume() const
-    {
-        if (dbusAsyncMock::setProperty)
-        {
-            return dbusAsyncMock::setProperty(objectPath, interface, property,
-                                              PropertyValue{value});
-        }
-        return ret;
-    }
-
-    coSetDbusProperty(const std::string& objectPath,
-                      const std::string& interface, const std::string& property,
-                      type value) :
-        objectPath(objectPath), interface(interface), property(property),
-        value(std::move(value))
     {}
 };
 
