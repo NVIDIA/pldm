@@ -357,7 +357,7 @@ TEST_F(DeviceUpdaterTestWithMockedFirmwareUpdateFunctions,
     EXPECT_NO_THROW({
         auto co = deviceUpdater.processPassCompTableResponse(
             eid, requestMsg, sizeof(struct pldm_pass_component_table_resp),
-            retryCount);
+            retryCount, 0);
         auto rc = stdexec::sync_wait(std::move(co));
         ASSERT_TRUE(rc.has_value());
     });

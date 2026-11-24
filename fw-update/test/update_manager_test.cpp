@@ -4125,3 +4125,83 @@ TEST_F(UpdateManagerTest, commandDiagnosticDeviceNameUsesEntityManagerTarget)
                   "REDFISH_MESSAGE_ARGS"),
               "RequestUpdate,eid:8");
 }
+
+TEST_F(UpdateManagerTest, passComponentTableResponsesRemainInformational)
+{
+    UpdateManager updateManager(event, reqHandler, instanceIdDb, descriptorMap,
+                                componentInfoMap, componentNameMap, true,
+                                nullptr);
+    updateManager.targetNameCallback = [](mctp_eid_t) {
+        return std::string("ERoT_GPU_0");
+    };
+    ASSERT_EQ(processPackageStream(updateManager, "./test_pkg"), 0);
+    const auto& record = updateManager.parser->getFwDeviceIDRecords().front();
+    const auto& images = updateManager.parser->getComponentImageInfos();
+    const auto imageIndex = std::get<ApplicableComponents>(record).front();
+    const auto identifier =
+        std::get<static_cast<size_t>(ComponentImageInfoPos::CompIdentifierPos)>(
+            images[imageIndex]);
+    componentNameMap = {{7, {{identifier, "ComponentA"}}}};
+    auto& connection =
+        pldm::utils::RecordingAsioConnectionProvider::getAsioConnection();
+    struct TestCase
+    {
+        uint8_t code;
+        std::string messageId;
+        std::string arguments;
+    };
+    const std::array cases{
+        TestCase{PLDM_CRC_COMP_NOT_SUPPORTED,
+                 "NvidiaUpdate.1.4.ComponentImageNotSupported",
+                 "ERoT_GPU_0,ComponentA," + updateManager.parser->pkgVersion},
+        TestCase{PLDM_CRC_INCOMPLETE_COMP_IMAGE_SET,
+                 "NvidiaUpdate.1.4.ComponentImageSetIncomplete",
+                 "ERoT_GPU_0,ComponentA"},
+        TestCase{0xEF, "NvidiaUpdate.1.4.PLDMComponentResponseFailed",
+                 "ERoT_GPU_0,ComponentA,0xEF"},
+    };
+    for (const auto& test : cases)
+    {
+        SCOPED_TRACE(test.messageId);
+        connection->reset();
+        updateManager.createPassComponentTableResponseMessage(
+            7, record, 0, test.code);
+        ASSERT_EQ(connection->loggingCalls.size(), 1U);
+        EXPECT_EQ(connection->loggingCalls.front().messageId, test.messageId);
+        EXPECT_EQ(connection->loggingCalls.front().additionalData.at(
+                      "REDFISH_MESSAGE_ARGS"),
+                  test.arguments);
+        EXPECT_EQ(connection->loggingCalls.front().severity,
+                  "xyz.openbmc_project.Logging.Entry.Level.Informational");
+    }
+}
+
+TEST_F(UpdateManagerTest, componentTableDeviceNameUsesEntityManagerTarget)
+{
+    UpdateManager updateManager(event, reqHandler, instanceIdDb, descriptorMap,
+                                componentInfoMap, componentNameMap, true,
+                                nullptr);
+    EXPECT_EQ(updateManager.getDeviceName(7), "eid:7");
+    updateManager.targetNameCallback = [](mctp_eid_t eid) {
+        return eid == 7 ? std::string("ERoT_GPU_0") : std::string{};
+    };
+    EXPECT_EQ(updateManager.getDeviceName(7), "ERoT_GPU_0");
+    EXPECT_EQ(updateManager.getDeviceName(8), "eid:8");
+
+    ASSERT_EQ(processPackageStream(updateManager, "./test_pkg"), 0);
+    auto& connection =
+        pldm::utils::RecordingAsioConnectionProvider::getAsioConnection();
+    const auto& record = updateManager.parser->getFwDeviceIDRecords().front();
+    const auto imageIndex = std::get<ApplicableComponents>(record).front();
+    const auto identifier =
+        std::get<static_cast<size_t>(ComponentImageInfoPos::CompIdentifierPos)>(
+            updateManager.parser->getComponentImageInfos()[imageIndex]);
+    componentNameMap = {{7, {{identifier, "ComponentA"}}}};
+    connection->reset();
+    updateManager.createPassComponentTableResponseMessage(
+        7, record, 0, PLDM_CRC_INCOMPLETE_COMP_IMAGE_SET);
+    ASSERT_EQ(connection->loggingCalls.size(), 1U);
+    EXPECT_EQ(connection->loggingCalls.front().additionalData.at(
+                  "REDFISH_MESSAGE_ARGS"),
+              "ERoT_GPU_0,ComponentA");
+}

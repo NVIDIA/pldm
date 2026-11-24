@@ -420,6 +420,9 @@ class DeviceUpdater
     void handleUpdateTimeout();
 
   private:
+    void reportActivationFailure(NvidiaUpdateMessage message,
+                                 const std::string& detail);
+
     void reportCommandFailure(pldm_firmware_update_commands command,
                               diagnostics::FailureStage failure, int code,
                               std::string_view bytes = {});
@@ -506,11 +509,13 @@ class DeviceUpdater
      * @param[in] response - pldm response
      * @param[in] respMsgLen - response length
      * @param[in] retryCount - retry count for decode failures
+     * @param[in] offset - index of the component table entry being reported
      * @return exec::task<int>
      */
     exec::task<int> processPassCompTableResponse(
         mctp_eid_t eid, const pldm_msg* response, size_t respMsgLen,
-        uint8_t retryCount);
+        uint8_t retryCount, size_t offset,
+        std::span<const uint8_t> requestBytes = {});
 
     /**
      * @brief Send ActivateFirmware command request

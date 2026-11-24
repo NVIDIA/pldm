@@ -429,7 +429,7 @@ TEST_F(DeviceUpdaterTest, passCompTable)
     EXPECT_NO_THROW({
         auto co = deviceUpdater.processPassCompTableResponse(
             eid, requestMsg, sizeof(struct pldm_pass_component_table_resp),
-            retryCount);
+            retryCount, 0);
         auto rc = stdexec::sync_wait(std::move(co));
         ASSERT_TRUE(rc.has_value());
     });
@@ -1236,6 +1236,76 @@ TEST_F(DeviceUpdaterTest, duplicateComponentCompletionIsIgnored)
     EXPECT_TRUE(deviceUpdater.componentUpdaterMap.empty());
 }
 
+TEST_F(DeviceUpdaterTest, componentTableResponseUsesItsOwnOffset)
+{
+    class RecordingManager : public UpdateManagerBase
+    {
+      public:
+        using UpdateManagerBase::UpdateManagerBase;
+        void markComponentUpdateCompleted() override {}
+        software::Activation::Activations activatePackage() override
+        {
+            return software::Activation::Activations::Ready;
+        }
+        void resetActivationState() override {}
+        std::vector<size_t> responseOffsets;
+        std::vector<size_t> errorOffsets;
+        void createPassComponentTableResponseMessage(
+            mctp_eid_t, const FirmwareDeviceIDRecord&, size_t offset,
+            uint8_t) override
+        {
+            responseOffsets.push_back(offset);
+        }
+        void createMessageRegistryResourceErrors(
+            mctp_eid_t, const FirmwareDeviceIDRecord&, size_t offset,
+            const std::string&, const std::string&, const std::string&,
+            bool = false) override
+        {
+            errorOffsets.push_back(offset);
+        }
+        void updateDeviceCompletion(mctp_eid_t, bool,
+                                    std::vector<std::string> = {}) override
+        {}
+    };
+    // This recording manager needs no second D-Bus Update object at the
+    // same path as the fixture's UpdateManager.
+    RecordingManager manager(event, reqHandler, instanceIdDb, true);
+    auto record = fwDeviceIDRecord;
+    std::get<ApplicableComponents>(record) = {0, 1};
+    auto images = compImageInfos;
+    images.push_back(images.front());
+    std::get<static_cast<size_t>(ComponentImageInfoPos::CompIdentifierPos)>(
+        images.back()) = 101;
+    DeviceUpdater updater(eid, packageBytes.data(), packageBytes.size(), record,
+                          images, compInfo, compIdNameInfo, 512, &manager);
+    updater.numComponents = 2;
+    ASSERT_EQ(updater.componentIndex, 0U);
+
+    std::array<uint8_t,
+               sizeof(pldm_msg_hdr) + sizeof(pldm_pass_component_table_resp)>
+        response{};
+    response[sizeof(pldm_msg_hdr) + 1] = PLDM_CR_COMP_MAY_BE_UPDATEABLE;
+    response.back() = PLDM_CRC_COMP_NOT_SUPPORTED;
+    const auto* message = reinterpret_cast<const pldm_msg*>(response.data());
+    auto result = stdexec::sync_wait(updater.processPassCompTableResponse(
+        eid, message, sizeof(pldm_pass_component_table_resp), 0, 1));
+    ASSERT_TRUE(result.has_value());
+    EXPECT_EQ(std::get<0>(*result), PLDM_SUCCESS);
+    EXPECT_EQ(manager.responseOffsets, (std::vector<size_t>{1}));
+    EXPECT_EQ(updater.componentIndex, 0U);
+
+    response[sizeof(pldm_msg_hdr)] = PLDM_ERROR;
+    result = stdexec::sync_wait(updater.processPassCompTableResponse(
+        eid, message, sizeof(pldm_pass_component_table_resp), 0, 1));
+    ASSERT_TRUE(result.has_value());
+#ifdef OEM_NVIDIA
+    EXPECT_TRUE(manager.errorOffsets.empty());
+#else
+    EXPECT_EQ(manager.errorOffsets, (std::vector<size_t>{1}));
+#endif
+    EXPECT_EQ(updater.componentIndex, 0U);
+}
+
 #ifdef OEM_NVIDIA
 namespace
 {
@@ -1280,6 +1350,123 @@ class DeviceDiagnosticManager : public UpdateManagerBase
     }
 };
 } // namespace
+
+TEST_F(DeviceUpdaterTest, passComponentTableFailuresReportOneDeviceDiagnostic)
+{
+    DeviceDiagnosticManager manager(event, reqHandler, instanceIdDb, true);
+    auto record = fwDeviceIDRecord;
+    std::get<ApplicableComponents>(record) = {0, 1};
+    DeviceUpdater updater(eid, packageBytes.data(), packageBytes.size(), record,
+                          compImageInfos, compInfo, compIdNameInfo, 512,
+                          &manager);
+    auto& connection =
+        utils::RecordingAsioConnectionProvider::getAsioConnection();
+    struct TestCase
+    {
+        uint8_t code;
+        const char* messageId;
+        const char* reason;
+    };
+    const std::array cases{
+        TestCase{PLDM_FWUP_NOT_IN_UPDATE_MODE,
+                 "NvidiaUpdate.1.4.PLDMCommandFailed",
+                 "PLDM_FWUP_NOT_IN_UPDATE_MODE (0x80)"},
+        TestCase{PLDM_FWUP_PACKAGE_DATA_ERROR,
+                 "NvidiaUpdate.1.4.PLDMCommandFailed",
+                 "PLDM_FWUP_PACKAGE_DATA_ERROR (0x93)"},
+        TestCase{PLDM_ERROR_INVALID_DATA,
+                 "NvidiaUpdate.1.4.PLDMCommandInputInvalid",
+                 "PLDM_ERROR_INVALID_DATA (0x02)"},
+        TestCase{PLDM_ERROR_INVALID_LENGTH,
+                 "NvidiaUpdate.1.4.PLDMCommandInputInvalid",
+                 "PLDM_ERROR_INVALID_LENGTH (0x03)"},
+        TestCase{PLDM_ERROR_NOT_READY, "NvidiaUpdate.1.4.PLDMCommandFailed",
+                 "PLDM_ERROR_NOT_READY (0x04)"},
+        TestCase{PLDM_ERROR, "NvidiaUpdate.1.4.PLDMCommandFailed",
+                 "PLDM_ERROR (0x01)"},
+        TestCase{PLDM_FWUP_INVALID_STATE_FOR_COMMAND,
+                 "NvidiaUpdate.1.4.PLDMCommandFailed",
+                 "PLDM_FWUP_INVALID_STATE_FOR_COMMAND (0x84)"},
+        TestCase{0xFE, "NvidiaUpdate.1.4.PLDMCommandFailed", "0xFE"}};
+    const std::array<uint8_t, 4> request{0x01, 0x05, PLDM_PASS_COMPONENT_TABLE,
+                                         0x00};
+    for (const auto& test : cases)
+    {
+        SCOPED_TRACE(test.reason);
+        connection->reset();
+        manager.legacyCalls = 0;
+        manager.completions = 0;
+        std::array<uint8_t, sizeof(pldm_msg_hdr) +
+                                sizeof(pldm_pass_component_table_resp)>
+            response{};
+        response[sizeof(pldm_msg_hdr)] = test.code;
+        auto result = stdexec::sync_wait(updater.processPassCompTableResponse(
+            eid, reinterpret_cast<const pldm_msg*>(response.data()),
+            sizeof(pldm_pass_component_table_resp), 0, 1, request));
+        ASSERT_TRUE(result.has_value());
+        EXPECT_EQ(std::get<0>(*result), PLDM_ERROR);
+        ASSERT_EQ(connection->loggingCalls.size(), 1U);
+        const auto& log = connection->loggingCalls.front();
+        EXPECT_EQ(log.messageId, test.messageId);
+        std::string args = "PassComponentTable,NvBMC,";
+        args += test.reason;
+        if (test.code == PLDM_ERROR_INVALID_DATA ||
+            test.code == PLDM_ERROR_INVALID_LENGTH)
+        {
+            args += ",01 05 13 00";
+        }
+        EXPECT_EQ(log.additionalData.at("REDFISH_MESSAGE_ARGS"), args);
+        EXPECT_EQ(log.severity,
+                  "xyz.openbmc_project.Logging.Entry.Level.Critical");
+        EXPECT_EQ(manager.legacyCalls, 0U);
+        EXPECT_EQ(manager.completions, 1U);
+        EXPECT_FALSE(manager.completionStatus);
+        EXPECT_EQ(updater.deviceUpdaterState.current,
+                  DeviceUpdaterSequence::Invalid);
+    }
+    connection->reset();
+}
+
+TEST_F(DeviceUpdaterTest,
+       passComponentTableDecodeRetriesReportOneDeviceDiagnosticAtExhaustion)
+{
+    DeviceDiagnosticManager manager(event, reqHandler, instanceIdDb, true);
+    auto record = fwDeviceIDRecord;
+    std::get<ApplicableComponents>(record) = {0, 1};
+    DeviceUpdater updater(eid, packageBytes.data(), packageBytes.size(), record,
+                          compImageInfos, compInfo, compIdNameInfo, 512,
+                          &manager);
+    auto& connection =
+        utils::RecordingAsioConnectionProvider::getAsioConnection();
+    connection->reset();
+    const std::array<uint8_t, sizeof(pldm_msg_hdr)> response{
+        0x01, 0x05, PLDM_PASS_COMPONENT_TABLE};
+    for (uint8_t retry = 0; retry <= maxDecodeFailureRetries; ++retry)
+    {
+        SCOPED_TRACE(retry);
+        auto result = stdexec::sync_wait(updater.processPassCompTableResponse(
+            eid, reinterpret_cast<const pldm_msg*>(response.data()), 0, retry,
+            1));
+        ASSERT_TRUE(result.has_value());
+        EXPECT_EQ(std::get<0>(*result), PLDM_ERROR_INVALID_DATA);
+        EXPECT_EQ(connection->loggingCalls.size(),
+                  retry == maxDecodeFailureRetries ? 1U : 0U);
+        EXPECT_EQ(manager.legacyCalls, 0U);
+        EXPECT_EQ(manager.completions,
+                  retry == maxDecodeFailureRetries ? 1U : 0U);
+    }
+    ASSERT_EQ(connection->loggingCalls.size(), 1U);
+    const auto& log = connection->loggingCalls.front();
+    EXPECT_EQ(log.messageId, "NvidiaUpdate.1.4.PLDMCommandDecodingFailed");
+    EXPECT_EQ(
+        log.additionalData.at("REDFISH_MESSAGE_ARGS"),
+        "PassComponentTable,NvBMC,PLDM_ERROR_INVALID_DATA (0x02),01 05 13");
+    EXPECT_EQ(log.severity, "xyz.openbmc_project.Logging.Entry.Level.Critical");
+    EXPECT_FALSE(manager.completionStatus);
+    EXPECT_EQ(updater.deviceUpdaterState.current,
+              DeviceUpdaterSequence::Invalid);
+    connection->reset();
+}
 
 TEST_F(DeviceUpdaterTest, requestUpdateFailureReportsOnceForMultipleComponents)
 {

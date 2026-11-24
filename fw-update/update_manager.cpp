@@ -882,6 +882,22 @@ std::string UpdateManager::reportedComponentName(
     return name;
 }
 
+void UpdateManager::createPassComponentTableResponseMessage(
+    mctp_eid_t eid, const FirmwareDeviceIDRecord& record, size_t compIndex,
+    uint8_t responseCode)
+{
+    if (!hasReportableComponent(record, compIndex, "component table response"))
+    {
+        return;
+    }
+    const auto component = reportedComponentName(eid, record, compIndex);
+    const auto device = getDeviceName(eid);
+    auto diagnostic = diagnostics::componentResponse(
+        PLDM_PASS_COMPONENT_TABLE, device, component, parser->pkgVersion,
+        responseCode);
+    logCommandDiagnostic(diagnostic);
+}
+
 void UpdateManager::createUpdateComponentResponseMessage(
     mctp_eid_t eid, const FirmwareDeviceIDRecord& fwDeviceIDRecord,
     size_t compIndex, uint8_t compatibilityResponseCode)
@@ -3009,9 +3025,18 @@ ComponentName UpdateManager::getComponentName(
     {
         return *downstreamName;
     }
+    if (!parser)
+    {
+        return {};
+    }
     const auto& compImageInfos = parser->getComponentImageInfos();
     const auto& applicableComponents =
         std::get<ApplicableComponents>(fwDeviceIDRecord);
+    if (compIndex >= applicableComponents.size() ||
+        applicableComponents[compIndex] >= compImageInfos.size())
+    {
+        return {};
+    }
     const auto& comp = compImageInfos[applicableComponents[compIndex]];
     CompIdentifier compIdentifier =
         std::get<static_cast<size_t>(ComponentImageInfoPos::CompIdentifierPos)>(

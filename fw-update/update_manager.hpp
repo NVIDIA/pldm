@@ -180,6 +180,9 @@ class UpdateManagerBase
         const std::string& /*messageError*/, const std::string& /*resolution*/,
         bool /*overrideSeverity*/ = false)
     {}
+    virtual void createPassComponentTableResponseMessage(
+        mctp_eid_t, const FirmwareDeviceIDRecord&, size_t, uint8_t)
+    {}
     virtual void createUpdateComponentResponseMessage(
         mctp_eid_t /*eid*/, const FirmwareDeviceIDRecord& /*fwDeviceIDRecord*/,
         size_t /*compIndex*/, uint8_t /*compatibilityResponseCode*/)
@@ -443,6 +446,12 @@ class UpdateManager : public UpdateManagerBase
         bool overrideSeverity = false) override;
 
     std::string getDeviceName(mctp_eid_t eid) const override;
+
+    /** @brief Advisory only: PassComponentTable continues after this response.
+     */
+    void createPassComponentTableResponseMessage(
+        mctp_eid_t eid, const FirmwareDeviceIDRecord& record, size_t compIndex,
+        uint8_t responseCode) override;
 
     /** @brief Report an UpdateComponent compatibility rejection. */
     void createUpdateComponentResponseMessage(

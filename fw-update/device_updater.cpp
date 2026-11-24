@@ -578,8 +578,8 @@ exec::task<int> DeviceUpdater::sendPassCompTableRequest(size_t offset,
                 "Verify the FW package has devices that are listed in "
                 "the Redfish FW Inventory.";
             updateManager->createMessageRegistryResourceErrors(
-                eid, fwDeviceIDRecord, componentIndex, resourceErrorDetected,
-                errorMsg, resolution);
+                eid, fwDeviceIDRecord, offset, resourceErrorDetected, errorMsg,
+                resolution);
             deviceUpdaterState.set(DeviceUpdaterSequence::Invalid);
             co_return PLDM_ERROR;
         }
@@ -604,6 +604,9 @@ exec::task<int> DeviceUpdater::sendPassCompTableRequest(size_t offset,
         sizeof(pldm_pass_component_table_req) + compVerStrInfo.length);
     if (rc)
     {
+        updateManager->reportCommandFailure(
+            eid, fwDeviceIDRecord, offset, PLDM_PASS_COMPONENT_TABLE,
+            diagnostics::FailureStage::encoding, rc);
         updateManager->instanceIdDb.free(eid, instanceId);
         error(
             "Failed to encode pass component table req for endpoint ID '{EID}', "
@@ -615,8 +618,12 @@ exec::task<int> DeviceUpdater::sendPassCompTableRequest(size_t offset,
 
     printBuffer(pldm::utils::Tx, request,
                 ("Send PassCompTable for EID=" + std::to_string(eid) +
-                 " ,ComponentIndex=" + std::to_string(componentIndex)));
+                 " ,ComponentIndex=" + std::to_string(offset)));
 
+    // PassComponentTable is a BMC request. The transport takes ownership of
+    // it, so retain the bytes in case the completion code is INVALID_DATA or
+    // INVALID_LENGTH and diagnosticRequestBytes must be populated.
+    const Request requestBytes(request);
     rc = co_await sendRecvPldmMsgOverMctp(updateManager->handler, eid, request,
                                           &response, &respMsgLen);
     if (rc)
@@ -633,22 +640,30 @@ exec::task<int> DeviceUpdater::sendPassCompTableRequest(size_t offset,
             bool logged = queryDeviceStatusAndLog(eid);
             if (!logged && rc == PLDM_ERROR_NOT_READY)
             {
-                auto [messageStatus, oemMessageId, oemMessageError,
-                      oemResolution] = getOemMessage(PLDM_PASS_COMPONENT_TABLE,
-                                                     PLDM_FWUP_TIME_OUT);
-                if (messageStatus)
+                updateManager->reportCommandFailure(
+                    eid, fwDeviceIDRecord, offset, PLDM_PASS_COMPONENT_TABLE,
+                    diagnostics::FailureStage::timeout, rc);
+                if (!getNvidiaUpdateMessageDefinition(
+                        NvidiaUpdateMessage::pldmCommandResponseTimedOut))
                 {
-                    updateManager->createMessageRegistryResourceErrors(
-                        eid, fwDeviceIDRecord, componentIndex, oemMessageId,
-                        oemMessageError, oemResolution);
+                    auto [messageStatus, oemMessageId, oemMessageError,
+                          oemResolution] =
+                        getOemMessage(PLDM_PASS_COMPONENT_TABLE,
+                                      PLDM_FWUP_TIME_OUT);
+                    if (messageStatus)
+                    {
+                        updateManager->createMessageRegistryResourceErrors(
+                            eid, fwDeviceIDRecord, offset, oemMessageId,
+                            oemMessageError, oemResolution);
+                    }
                 }
             }
         }
         co_return rc;
     }
 
-    rc = co_await processPassCompTableResponse(eid, response, respMsgLen,
-                                               retryCount);
+    rc = co_await processPassCompTableResponse(
+        eid, response, respMsgLen, retryCount, offset, requestBytes);
     if (rc == PLDM_ERROR_INVALID_DATA && retryCount < maxDecodeFailureRetries)
     {
         warning(
@@ -668,12 +683,12 @@ exec::task<int> DeviceUpdater::sendPassCompTableRequest(size_t offset,
 
 exec::task<int> DeviceUpdater::processPassCompTableResponse(
     mctp_eid_t eid, const pldm_msg* response, size_t respMsgLen,
-    uint8_t retryCount)
+    uint8_t retryCount, size_t offset, std::span<const uint8_t> requestBytes)
 {
     printBuffer(
         pldm::utils::Rx, response, respMsgLen,
         ("Received Response for PassCompTable from EID=" + std::to_string(eid) +
-         " ,ComponentIndex=" + std::to_string(componentIndex)));
+         " ,ComponentIndex=" + std::to_string(offset)));
 
     uint8_t completionCode = 0;
     uint8_t compResponse = 0;
@@ -686,19 +701,27 @@ exec::task<int> DeviceUpdater::processPassCompTableResponse(
     {
         if (retryCount >= maxDecodeFailureRetries)
         {
-            const auto& applicableComponents =
-                std::get<ApplicableComponents>(fwDeviceIDRecord);
-            for (size_t compIndex = 0; compIndex < applicableComponents.size();
-                 compIndex++)
+            updateManager->reportCommandFailure(
+                eid, fwDeviceIDRecord, offset, PLDM_PASS_COMPONENT_TABLE,
+                diagnostics::FailureStage::decoding, rc,
+                diagnostics::packetBytes(response, respMsgLen));
+            if (!getNvidiaUpdateMessageDefinition(
+                    NvidiaUpdateMessage::pldmCommandDecodingFailed))
             {
-                auto [messageStatus, oemMessageId, oemMessageError,
-                      oemResolution] =
-                    getOemMessage(PLDM_PASS_COMPONENT_TABLE, PLDM_ERROR);
-                if (messageStatus)
+                const auto& applicableComponents =
+                    std::get<ApplicableComponents>(fwDeviceIDRecord);
+                for (size_t compIndex = 0;
+                     compIndex < applicableComponents.size(); compIndex++)
                 {
-                    updateManager->createMessageRegistryResourceErrors(
-                        eid, fwDeviceIDRecord, compIndex, oemMessageId,
-                        oemMessageError, oemResolution);
+                    auto [messageStatus, oemMessageId, oemMessageError,
+                          oemResolution] =
+                        getOemMessage(PLDM_PASS_COMPONENT_TABLE, PLDM_ERROR);
+                    if (messageStatus)
+                    {
+                        updateManager->createMessageRegistryResourceErrors(
+                            eid, fwDeviceIDRecord, compIndex, oemMessageId,
+                            oemMessageError, oemResolution);
+                    }
                 }
             }
             error(
@@ -712,17 +735,34 @@ exec::task<int> DeviceUpdater::processPassCompTableResponse(
     }
     if (completionCode)
     {
+        if (completionCode == PLDM_ERROR_INVALID_DATA ||
+            completionCode == PLDM_ERROR_INVALID_LENGTH)
+        {
+            diagnosticRequestBytes = diagnostics::packetBytes(requestBytes);
+        }
+        else
+        {
+            diagnosticRequestBytes.clear();
+        }
+        updateManager->reportCommandFailure(
+            eid, fwDeviceIDRecord, offset, PLDM_PASS_COMPONENT_TABLE,
+            diagnostics::FailureStage::completion, completionCode,
+            diagnosticRequestBytes);
         error(
             "Failed to pass component table response for endpoint ID '{EID}', "
             "completion code '{CC}'",
             "EID", eid, "CC", completionCode);
-        auto [messageStatus, oemMessageId, oemMessageError, oemResolution] =
-            getOemMessage(PLDM_PASS_COMPONENT_TABLE, completionCode);
-        if (messageStatus)
+        if (!getNvidiaUpdateMessageDefinition(
+                NvidiaUpdateMessage::pldmCommandFailed))
         {
-            updateManager->createMessageRegistryResourceErrors(
-                eid, fwDeviceIDRecord, componentIndex, oemMessageId,
-                oemMessageError, oemResolution);
+            auto [messageStatus, oemMessageId, oemMessageError, oemResolution] =
+                getOemMessage(PLDM_PASS_COMPONENT_TABLE, completionCode);
+            if (messageStatus)
+            {
+                updateManager->createMessageRegistryResourceErrors(
+                    eid, fwDeviceIDRecord, offset, oemMessageId,
+                    oemMessageError, oemResolution);
+            }
         }
         updateManager->updateDeviceCompletion(eid, false);
         deviceUpdaterState.set(DeviceUpdaterSequence::Invalid);
@@ -730,6 +770,8 @@ exec::task<int> DeviceUpdater::processPassCompTableResponse(
     }
     if (compResponse)
     {
+        updateManager->createPassComponentTableResponseMessage(
+            eid, fwDeviceIDRecord, offset, compResponseCode);
         info("In PassComponentTable, componentResponse is non-zero. Component "
              "may be updateable EID={EID}, ComponentResponse={CR}, "
              "ComponentResponseCode= {CRC}",
