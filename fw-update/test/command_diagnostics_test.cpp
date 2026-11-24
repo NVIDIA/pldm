@@ -209,9 +209,12 @@ TEST(CommandDiagnostics, ComponentResponsesUseSharedDefinitions)
             ->resolution.starts_with("Verify that the firmware package"));
     expectDiagnostic(componentResponse(PLDM_UPDATE_COMPONENT, "D", "C", "1.0",
                                        fwUpdateBlocked),
-                     M::componentUpdateRejected,
+                     M::componentUpdateBlocked,
                      "NvidiaUpdate.1.4.ComponentUpdateRejected",
                      {"D", "C", "fwUpdateBlocked (0xD0)"});
+    EXPECT_EQ(
+        getNvidiaUpdateMessageDefinition(M::componentUpdateBlocked)->resolution,
+        "Reset AP to complete background copy operation and retry firmware update.");
 }
 
 TEST(CommandDiagnostics, StoredDiagnosticsOwnStringsAcrossCopiesAndMoves)

@@ -133,6 +133,7 @@ enum class NvidiaUpdateMessage
     componentImageNotSupported,
     componentImageSetIncomplete,
     componentUpdateImageSetIncomplete,
+    componentUpdateBlocked,
     selfContainedActivationTimedOut,
     selfContainedActivationStatusCheckFailed,
     selfContainedActivationFailed,
@@ -492,6 +493,12 @@ inline std::optional<NvidiaUpdateMessageDefinition>
             return NvidiaUpdateMessageDefinition{
                 "NvidiaUpdate.1.4.ComponentUpdateRejected",
                 "Verify that the firmware package contains a compatible and complete image set for the target, then retry the firmware update. If the failure recurs, collect the BMC and target-device logs and contact support.",
+                NvidiaUpdateMessageArgumentType::deviceComponentCode,
+                NvidiaUpdateMessageSeverity::critical};
+        case NvidiaUpdateMessage::componentUpdateBlocked:
+            return NvidiaUpdateMessageDefinition{
+                "NvidiaUpdate.1.4.ComponentUpdateRejected",
+                "Reset AP to complete background copy operation and retry firmware update.",
                 NvidiaUpdateMessageArgumentType::deviceComponentCode,
                 NvidiaUpdateMessageSeverity::critical};
         case NvidiaUpdateMessage::selfContainedActivationTimedOut:
@@ -1015,12 +1022,14 @@ static CompCompatibilityMapping updateComponentResponseCodeMapping{
     {PLDM_CCRC_INCOMPLETE_COMP_IMAGE_SET,
      {"ResourceEvent.1.0.ResourceErrorsDetected",
       "Incomplete component image set",
-      "Retry Firmware Update with complete component image set"}},
+      "Retry Firmware Update with complete component image set",
+      NvidiaUpdateMessage::componentUpdateImageSetIncomplete}},
 #ifdef OEM_NVIDIA
     {fwUpdateBlocked,
      {"ResourceEvent.1.0.ResourceErrorsDetected",
       "FW update blocked to preserve valid firmware on atleast one slot since background copy operation failed.",
-      "Reset AP to complete background copy operation and retry firmware update."}}
+      "Reset AP to complete background copy operation and retry firmware update.",
+      NvidiaUpdateMessage::componentUpdateBlocked}}
 #endif
 };
 

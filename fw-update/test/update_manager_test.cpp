@@ -2295,7 +2295,11 @@ TEST_F(UpdateManagerTest, updateComponentUsesComponentOnlyMessages)
         connection->reset();
         updateManager.createUpdateComponentResponseMessage(7, record, 0,
                                                            responseCode);
-        EXPECT_TRUE(connection->loggingCalls.empty());
+        ASSERT_EQ(connection->loggingCalls.size(), 1U);
+        EXPECT_EQ(connection->loggingCalls.front().messageId,
+                  "NvidiaUpdate.1.4.ComponentUpdateRejected");
+        EXPECT_EQ(connection->loggingCalls.front().severity,
+                  "xyz.openbmc_project.Logging.Entry.Level.Critical");
     }
 }
 
@@ -4204,4 +4208,34 @@ TEST_F(UpdateManagerTest, componentTableDeviceNameUsesEntityManagerTarget)
     EXPECT_EQ(connection->loggingCalls.front().additionalData.at(
                   "REDFISH_MESSAGE_ARGS"),
               "ERoT_GPU_0,ComponentA");
+}
+
+TEST_F(UpdateManagerTest, componentResponseDeviceNameUsesEntityManagerTarget)
+{
+    UpdateManager updateManager(event, reqHandler, instanceIdDb, descriptorMap,
+                                componentInfoMap, componentNameMap, true,
+                                nullptr);
+    EXPECT_EQ(updateManager.getDeviceName(7), "eid:7");
+    updateManager.targetNameCallback = [](mctp_eid_t eid) {
+        return eid == 7 ? std::string("ERoT_GPU_0") : std::string{};
+    };
+    EXPECT_EQ(updateManager.getDeviceName(7), "ERoT_GPU_0");
+    EXPECT_EQ(updateManager.getDeviceName(8), "eid:8");
+
+    ASSERT_EQ(processPackageStream(updateManager, "./test_pkg"), 0);
+    auto& connection =
+        pldm::utils::RecordingAsioConnectionProvider::getAsioConnection();
+    const auto& record = updateManager.parser->getFwDeviceIDRecords().front();
+    const auto imageIndex = std::get<ApplicableComponents>(record).front();
+    const auto identifier =
+        std::get<static_cast<size_t>(ComponentImageInfoPos::CompIdentifierPos)>(
+            updateManager.parser->getComponentImageInfos()[imageIndex]);
+    componentNameMap = {{7, {{identifier, "ComponentA"}}}};
+    connection->reset();
+    updateManager.createUpdateComponentResponseMessage(7, record, 0,
+                                                       fwUpdateBlocked);
+    ASSERT_EQ(connection->loggingCalls.size(), 1U);
+    EXPECT_TRUE(connection->loggingCalls.front()
+                    .additionalData.at("REDFISH_MESSAGE_ARGS")
+                    .starts_with("ERoT_GPU_0,ComponentA,"));
 }

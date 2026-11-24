@@ -183,6 +183,19 @@ void DeviceUpdater::reportCommandFailure(pldm_firmware_update_commands command,
     }
 }
 
+void DeviceUpdater::reportUpdateComponentFailure(
+    size_t index, diagnostics::FailureStage failure, int code,
+    std::string_view bytes)
+{
+    if (!reportedUpdateComponentFailures.emplace(failure, code, bytes).second)
+    {
+        return;
+    }
+    updateManager->reportCommandFailure(eid, fwDeviceIDRecord, index,
+                                        PLDM_UPDATE_COMPONENT, failure, code,
+                                        bytes);
+}
+
 exec::task<int> DeviceUpdater::sendRequestUpdate(uint8_t retryCount)
 {
     auto instanceIdResult = updateManager->instanceIdDb.next(eid);

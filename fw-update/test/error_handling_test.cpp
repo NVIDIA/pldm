@@ -353,6 +353,11 @@ TEST(error_handling, getUpdateComponentMessageDefinition)
         {"NvidiaUpdate.1.3.ComponentDowngradeRejected",
          ArgumentType::componentPackageVersionComparisonStamp,
          PLDM_CCRC_COMP_COMPARISON_STAMP_LOWER},
+        {"NvidiaUpdate.1.4.ComponentUpdateRejected",
+         ArgumentType::deviceComponentCode,
+         PLDM_CCRC_INCOMPLETE_COMP_IMAGE_SET},
+        {"NvidiaUpdate.1.4.ComponentUpdateRejected",
+         ArgumentType::deviceComponentCode, fwUpdateBlocked},
     };
 
     for (const auto& testCase : testCases)
@@ -365,11 +370,9 @@ TEST(error_handling, getUpdateComponentMessageDefinition)
         EXPECT_EQ(definition->argumentType, testCase.argumentType);
     }
 
-    for (const uint8_t responseCode : std::array<uint8_t, 7>{
-             PLDM_CCRC_VENDOR_COMP_RESP_CODE_RANGE_MIN,
-             PLDM_CCRC_INCOMPLETE_COMP_IMAGE_SET, PLDM_CCRC_COMP_NOT_SUPPORTED,
-             PLDM_CCRC_COMP_INFO_NO_MATCH, PLDM_CCRC_COMP_VER_STR_IDENTICAL,
-             PLDM_CCRC_COMP_VER_STR_LOWER,
+    for (const uint8_t responseCode : std::array<uint8_t, 5>{
+             PLDM_CCRC_COMP_NOT_SUPPORTED, PLDM_CCRC_COMP_INFO_NO_MATCH,
+             PLDM_CCRC_COMP_VER_STR_IDENTICAL, PLDM_CCRC_COMP_VER_STR_LOWER,
              PLDM_CCRC_VENDOR_COMP_RESP_CODE_RANGE_MAX})
     {
         EXPECT_FALSE(

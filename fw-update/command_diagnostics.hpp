@@ -261,6 +261,7 @@ inline CommandDiagnostic componentResponse(
     }
     else if (!advisory && code == fwUpdateBlocked)
     {
+        result.message = M::componentUpdateBlocked;
         result.reason = "fwUpdateBlocked (0xD0)";
     }
     return result;

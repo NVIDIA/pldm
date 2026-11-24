@@ -31,6 +31,9 @@
 #include <chrono>
 #include <fstream>
 #include <numeric>
+#include <set>
+#include <string>
+#include <tuple>
 #include <unordered_set>
 
 namespace pldm
@@ -419,6 +422,14 @@ class DeviceUpdater
      */
     void handleUpdateTimeout();
 
+    /** @brief Report each distinct UpdateComponent timeout, decode, or
+     * completion diagnostic once during this device update. Component
+     * failures are reported separately by ComponentUpdater.
+     */
+    void reportUpdateComponentFailure(size_t componentIndex,
+                                      diagnostics::FailureStage failure,
+                                      int code, std::string_view bytes = {});
+
   private:
     void reportActivationFailure(NvidiaUpdateMessage message,
                                  const std::string& detail);
@@ -570,6 +581,12 @@ class DeviceUpdater
     // ActivateFirmware request if device rejects the
     // command request with ERROR_INVALID_DATA or ERROR_INVALID_LENGTH
     std::string diagnosticRequestBytes;
+
+    // DeviceUpdater is created for one device update, so suppression never
+    // carries over to another update or another device. Preserve different
+    // failure stages, codes, and packet snapshots.
+    std::set<std::tuple<diagnostics::FailureStage, int, std::string>>
+        reportedUpdateComponentFailures;
 
     /** @brief To update the status of fw update of the FD */
     UpdateManagerBase* updateManager;

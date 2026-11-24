@@ -904,16 +904,21 @@ void UpdateManager::createUpdateComponentResponseMessage(
 {
     const auto definition =
         getUpdateComponentMessageDefinition(compatibilityResponseCode);
-    if (!definition)
-    {
-        return;
-    }
     if (!hasReportableComponent(fwDeviceIDRecord, compIndex,
                                 "UpdateComponent response"))
     {
         return;
     }
 
+    if (!definition || definition->argumentType ==
+                           NvidiaUpdateMessageArgumentType::deviceComponentCode)
+    {
+        logCommandDiagnostic(diagnostics::componentResponse(
+            PLDM_UPDATE_COMPONENT, getDeviceName(eid),
+            reportedComponentName(eid, fwDeviceIDRecord, compIndex),
+            parser->pkgVersion, compatibilityResponseCode));
+        return;
+    }
     const auto imageIndex =
         std::get<ApplicableComponents>(fwDeviceIDRecord)[compIndex];
     const auto& component = parser->getComponentImageInfos()[imageIndex];

@@ -78,6 +78,63 @@ exec::task<int> ComponentUpdater::startComponentUpdater()
     co_return rc;
 }
 
+void ComponentUpdater::reportCommandFailure(
+    pldm_firmware_update_commands command, diagnostics::FailureStage failure,
+    int code, std::string_view bytes)
+{
+    updateManager->reportCommandFailure(eid, fwDeviceIDRecord, componentIndex,
+                                        command, failure, code, bytes);
+}
+
+void ComponentUpdater::reportUpdateComponentFailure(
+    diagnostics::FailureStage failure, int code, std::string_view bytes)
+{
+    NvidiaUpdateMessage message = NvidiaUpdateMessage::pldmCommandFailed;
+    if (failure == diagnostics::FailureStage::decoding)
+    {
+        message = NvidiaUpdateMessage::pldmCommandDecodingFailed;
+    }
+    else if (failure == diagnostics::FailureStage::timeout)
+    {
+        message = NvidiaUpdateMessage::pldmCommandResponseTimedOut;
+    }
+    if (getNvidiaUpdateMessageDefinition(message))
+    {
+        if (deviceUpdater != nullptr)
+        {
+            deviceUpdater->reportUpdateComponentFailure(componentIndex, failure,
+                                                        code, bytes);
+        }
+        else
+        {
+            reportCommandFailure(PLDM_UPDATE_COMPONENT, failure, code, bytes);
+        }
+        // The command diagnostic owns the cause; retain component identity
+        // without asking createMessageRegistry to emit the legacy cause too.
+        updateManager->createMessageRegistry(eid, fwDeviceIDRecord,
+                                             componentIndex, transferFailed);
+    }
+    else if (failure == diagnostics::FailureStage::decoding)
+    {
+        auto [messageStatus, oemMessageId, oemMessageError,
+              oemResolution] = getOemMessage(PLDM_UPDATE_COMPONENT, PLDM_ERROR);
+        if (messageStatus)
+        {
+            updateManager->createMessageRegistryResourceErrors(
+                eid, fwDeviceIDRecord, componentIndex, oemMessageId,
+                oemMessageError, oemResolution);
+        }
+    }
+    else
+    {
+        updateManager->createMessageRegistry(
+            eid, fwDeviceIDRecord, componentIndex, transferFailed, "",
+            PLDM_UPDATE_COMPONENT,
+            failure == diagnostics::FailureStage::timeout ? COMMAND_TIMEOUT
+                                                          : code);
+    }
+}
+
 exec::task<int> ComponentUpdater::sendUpdateComponentRequest(size_t offset,
                                                              uint8_t retryCount)
 {
@@ -157,6 +214,8 @@ exec::task<int> ComponentUpdater::sendUpdateComponentRequest(size_t offset,
         sizeof(pldm_update_component_req) + compVerStrInfo.length);
     if (rc)
     {
+        reportCommandFailure(PLDM_UPDATE_COMPONENT,
+                             diagnostics::FailureStage::encoding, rc);
         updateManager->instanceIdDb.free(eid, instanceId);
         error(
             "Failed to encode update component req for endpoint ID '{EID}', response code '{RC}'",
@@ -168,6 +227,10 @@ exec::task<int> ComponentUpdater::sendUpdateComponentRequest(size_t offset,
     printBuffer(pldm::utils::Tx, request,
                 ("Send UpdateComponent for EID=" + std::to_string(eid) +
                  " ,ComponentIndex=" + std::to_string(componentIndex)));
+    // UpdateComponent is a BMC request. The transport takes ownership of it,
+    // so retain the bytes in case the completion code is INVALID_DATA or
+    // INVALID_LENGTH and diagnosticRequestBytes must be populated.
+    const Request requestBytes(request);
     rc = co_await sendRecvPldmMsgOverMctp(eid, request, &response, &respMsgLen);
     if (rc)
     {
@@ -187,9 +250,8 @@ exec::task<int> ComponentUpdater::sendUpdateComponentRequest(size_t offset,
             {
                 if (rc == PLDM_ERROR_NOT_READY)
                 {
-                    updateManager->createMessageRegistry(
-                        eid, fwDeviceIDRecord, componentIndex, transferFailed,
-                        "", PLDM_UPDATE_COMPONENT, COMMAND_TIMEOUT);
+                    reportUpdateComponentFailure(
+                        diagnostics::FailureStage::timeout, rc);
                 }
             }
         }
@@ -201,7 +263,7 @@ exec::task<int> ComponentUpdater::sendUpdateComponentRequest(size_t offset,
         co_return rc;
     }
     rc = co_await processUpdateComponentResponse(eid, response, respMsgLen,
-                                                 retryCount);
+                                                 retryCount, requestBytes);
     if (rc == PLDM_ERROR_INVALID_DATA)
     {
         if (retryCount < maxDecodeFailureRetries)
@@ -225,7 +287,7 @@ exec::task<int> ComponentUpdater::sendUpdateComponentRequest(size_t offset,
 
 exec::task<int> ComponentUpdater::processUpdateComponentResponse(
     mctp_eid_t eid, const pldm_msg* response, size_t respMsgLen,
-    uint8_t retryCount)
+    uint8_t retryCount, std::span<const uint8_t> requestBytes)
 {
     printBuffer(pldm::utils::Rx, response, respMsgLen,
                 ("Received Response for UpdateComponent from EID=" +
@@ -246,14 +308,9 @@ exec::task<int> ComponentUpdater::processUpdateComponentResponse(
     {
         if (retryCount >= maxDecodeFailureRetries)
         {
-            auto [messageStatus, oemMessageId, oemMessageError, oemResolution] =
-                getOemMessage(PLDM_UPDATE_COMPONENT, PLDM_ERROR);
-            if (messageStatus)
-            {
-                updateManager->createMessageRegistryResourceErrors(
-                    eid, fwDeviceIDRecord, componentIndex, oemMessageId,
-                    oemMessageError, oemResolution);
-            }
+            reportUpdateComponentFailure(
+                diagnostics::FailureStage::decoding, rc,
+                diagnostics::packetBytes(response, respMsgLen));
             error(
                 "Failed to decode update request response for endpoint ID '{EID}', response code '{RC}'",
                 "EID", eid, "RC", rc);
@@ -267,14 +324,22 @@ exec::task<int> ComponentUpdater::processUpdateComponentResponse(
     }
     if (completionCode)
     {
+        if (completionCode == PLDM_ERROR_INVALID_DATA ||
+            completionCode == PLDM_ERROR_INVALID_LENGTH)
+        {
+            diagnosticRequestBytes = diagnostics::packetBytes(requestBytes);
+        }
+        else
+        {
+            diagnosticRequestBytes.clear();
+        }
+        reportUpdateComponentFailure(diagnostics::FailureStage::completion,
+                                     completionCode, diagnosticRequestBytes);
         error(
             "UpdateComponent response failed with error completion code,"
             " EID={EID}, CC={CC}, compCompatibilityResp={CCR}, compCompatibilityRespCode= {CCRC}",
             "EID", eid, "CC", completionCode, "CCR", compCompatibilityResp,
             "CCRC", compCompatibilityRespCode);
-        updateManager->createMessageRegistry(
-            eid, fwDeviceIDRecord, componentIndex, transferFailed, "",
-            PLDM_UPDATE_COMPONENT, completionCode);
         componentUpdaterState.set(ComponentUpdaterSequence::Invalid);
         pldmRequest = std::make_unique<sdeventplus::source::Defer>(
             updateManager->event,

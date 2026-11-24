@@ -16,6 +16,7 @@
  */
 #pragma once
 
+#include "command_diagnostics.hpp"
 #include "common/types.hpp"
 #include "requester/handler.hpp"
 
@@ -268,7 +269,7 @@ class ComponentUpdater
      */
     exec::task<int> processUpdateComponentResponse(
         mctp_eid_t eid, const pldm_msg* response, size_t respMsgLen,
-        uint8_t retryCount);
+        uint8_t retryCount, std::span<const uint8_t> requestBytes = {});
 
     /** @brief Handler for RequestFirmwareData request
      *
@@ -386,6 +387,13 @@ class ComponentUpdater
                                             size_t* responseLen);
 
   private:
+    void reportUpdateComponentFailure(diagnostics::FailureStage failure,
+                                      int code, std::string_view bytes = {});
+
+    void reportCommandFailure(pldm_firmware_update_commands command,
+                              diagnostics::FailureStage failure, int code,
+                              std::string_view bytes = {});
+
     /** @brief Endpoint ID of the firmware device */
     mctp_eid_t eid;
 
