@@ -1536,4 +1536,375 @@ TEST_F(DeviceUpdaterTest, requestUpdateFailureReportsOnceForMultipleComponents)
     connection->reset();
 }
 
+TEST_F(DeviceUpdaterTest, activationFailureReportsOnceForMultipleComponents)
+{
+    DeviceDiagnosticManager manager(event, reqHandler, instanceIdDb, true);
+    auto record = fwDeviceIDRecord;
+    std::get<ApplicableComponents>(record) = {0, 1, 2};
+    DeviceUpdater updater(eid, packageBytes.data(), packageBytes.size(), record,
+                          compImageInfos, compInfo, compIdNameInfo, 512,
+                          &manager);
+    // A failed first component must not hide the remaining device diagnostic.
+    updater.componentUpdaterMap.emplace(0, std::make_pair(nullptr, false));
+    auto& connection =
+        utils::RecordingAsioConnectionProvider::getAsioConnection();
+    const std::vector<std::pair<uint8_t, std::string>> cases{
+        {PLDM_FWUP_INCOMPLETE_UPDATE, "FirmwareDeviceUpdateIncomplete"},
+        {PLDM_FWUP_SELF_CONTAINED_ACTIVATION_NOT_PERMITTED,
+         "SelfContainedActivationNotPermitted"},
+        {PLDM_ERROR_INVALID_DATA, "PLDMCommandInputInvalid"},
+        {PLDM_ERROR_INVALID_LENGTH, "PLDMCommandInputInvalid"},
+        {PLDM_ERROR, "PLDMCommandFailed"},
+        {0xFE, "PLDMCommandFailed"}};
+    for (const auto& [code, suffix] : cases)
+    {
+        SCOPED_TRACE(suffix);
+        connection->reset();
+        std::array<uint8_t, sizeof(pldm_msg_hdr) + 3> response{};
+        response[sizeof(pldm_msg_hdr)] = code;
+        auto result =
+            stdexec::sync_wait(updater.processActivateFirmwareResponse(
+                eid, reinterpret_cast<const pldm_msg*>(response.data()), 3, 0));
+        ASSERT_TRUE(result.has_value());
+        EXPECT_EQ(std::get<0>(*result), PLDM_ERROR);
+        ASSERT_EQ(connection->loggingCalls.size(), 1U);
+        EXPECT_EQ(connection->loggingCalls.front().messageId,
+                  "NvidiaUpdate.1.4." + suffix);
+        EXPECT_NE(connection->loggingCalls.front()
+                      .additionalData.at("REDFISH_MESSAGE_ARGS")
+                      .find("NvBMC"),
+                  std::string::npos);
+        EXPECT_EQ(manager.legacyCalls, 0U);
+        EXPECT_FALSE(manager.completionStatus);
+    }
+    connection->reset();
+    const std::array<uint8_t, sizeof(pldm_msg_hdr)> malformed{};
+    for (uint8_t retry = 0; retry <= maxDecodeFailureRetries; ++retry)
+    {
+        auto result =
+            stdexec::sync_wait(updater.processActivateFirmwareResponse(
+                eid, reinterpret_cast<const pldm_msg*>(malformed.data()), 0,
+                retry));
+        ASSERT_TRUE(result.has_value());
+        EXPECT_EQ(std::get<0>(*result), PLDM_ERROR_INVALID_DATA);
+        EXPECT_EQ(connection->loggingCalls.size(),
+                  retry == maxDecodeFailureRetries ? 1U : 0U);
+    }
+    ASSERT_EQ(connection->loggingCalls.size(), 1U);
+    EXPECT_EQ(connection->loggingCalls.front().messageId,
+              "NvidiaUpdate.1.4.PLDMCommandDecodingFailed");
+    EXPECT_EQ(manager.legacyCalls, 0U);
+    for (const auto message :
+         {NvidiaUpdateMessage::selfContainedActivationStatusCheckFailed,
+          NvidiaUpdateMessage::selfContainedActivationFailed,
+          NvidiaUpdateMessage::selfContainedActivationTimedOut})
+    {
+        connection->reset();
+        EXPECT_TRUE(updater.reportActivationFailure(message, "test status"));
+        ASSERT_EQ(connection->loggingCalls.size(), 1U);
+        EXPECT_EQ(connection->loggingCalls.front().messageId,
+                  getNvidiaUpdateMessageDefinition(message)->messageId);
+    }
+    updater.componentUpdaterMap.emplace(1, std::make_pair(nullptr, false));
+    updater.componentUpdaterMap.emplace(2, std::make_pair(nullptr, false));
+    connection->reset();
+    EXPECT_FALSE(updater.reportActivationFailure(
+        NvidiaUpdateMessage::selfContainedActivationFailed, "already failed"));
+    updater.reportCommandFailure(PLDM_ACTIVATE_FIRMWARE,
+                                 diagnostics::FailureStage::completion,
+                                 PLDM_ERROR);
+    EXPECT_TRUE(connection->loggingCalls.empty());
+    connection->reset();
+}
+
+TEST_F(DeviceUpdaterTest, immediateActivationPollCommandFailuresAreDeviceOnly)
+{
+    DeviceDiagnosticManager manager(event, reqHandler, instanceIdDb, true);
+    auto record = fwDeviceIDRecord;
+    std::get<ApplicableComponents>(record) = {0, 1, 2};
+    DeviceUpdater updater(eid, packageBytes.data(), packageBytes.size(), record,
+                          compImageInfos, compInfo, compIdNameInfo, 512,
+                          &manager);
+    updater.componentUpdaterMap.emplace(0, std::make_pair(nullptr, false));
+    updater.componentUpdaterMap.emplace(1, std::make_pair(nullptr, true));
+    updater.componentUpdaterMap.emplace(2, std::make_pair(nullptr, true));
+    auto& connection =
+        utils::RecordingAsioConnectionProvider::getAsioConnection();
+    struct TestCase
+    {
+        diagnostics::FailureStage stage;
+        int rc;
+        std::string messageId;
+        std::string arguments;
+    };
+    const std::array cases{
+        TestCase{diagnostics::FailureStage::encoding, -22,
+                 "NvidiaUpdate.1.4.PLDMCommandEncodingFailed",
+                 "GetStatus,NvBMC,-22"},
+        TestCase{diagnostics::FailureStage::decoding, PLDM_ERROR_INVALID_LENGTH,
+                 "NvidiaUpdate.1.4.PLDMCommandDecodingFailed",
+                 "GetStatus,NvBMC,PLDM_ERROR_INVALID_LENGTH (0x03),00 05 1B"},
+        TestCase{diagnostics::FailureStage::timeout, PLDM_ERROR_NOT_READY,
+                 "NvidiaUpdate.1.4.PLDMCommandResponseTimedOut",
+                 "GetStatus,NvBMC"},
+        TestCase{diagnostics::FailureStage::timeout, -5,
+                 "NvidiaUpdate.1.4.SelfContainedActivationStatusCheckFailed",
+                 "NvBMC,GetStatus request failed (rc=-5)"},
+    };
+    for (const auto& test : cases)
+    {
+        SCOPED_TRACE(test.messageId);
+        connection->reset();
+        EXPECT_TRUE(updater.reportImmediateActivationPollFailure(
+            false, test.stage, test.rc, "00 05 1B"));
+        ASSERT_EQ(connection->loggingCalls.size(), 1U);
+        const auto& call = connection->loggingCalls.front();
+        EXPECT_EQ(call.messageId, test.messageId);
+        EXPECT_EQ(call.additionalData.at("REDFISH_MESSAGE_ARGS"),
+                  test.arguments);
+        EXPECT_EQ(call.severity,
+                  "xyz.openbmc_project.Logging.Entry.Level.Critical");
+        const auto completions = manager.completions;
+        updater.completeImmediateActivationFailure(true);
+        EXPECT_EQ(manager.completions, completions + 1);
+        EXPECT_FALSE(manager.completionStatus);
+        EXPECT_EQ(updater.deviceUpdaterState.current,
+                  DeviceUpdaterSequence::Invalid);
+        EXPECT_EQ(connection->loggingCalls.size(), 1U);
+        EXPECT_EQ(manager.legacyCalls, 0U);
+
+        // A device-health diagnostic already explains this same failure.
+        connection->reset();
+        EXPECT_TRUE(updater.reportImmediateActivationPollFailure(
+            true, test.stage, test.rc));
+        updater.completeImmediateActivationFailure(true);
+        EXPECT_TRUE(connection->loggingCalls.empty());
+        EXPECT_EQ(manager.legacyCalls, 0U);
+    }
+    updater.componentUpdaterMap.at(1).second = false;
+    updater.componentUpdaterMap.at(2).second = false;
+    connection->reset();
+    EXPECT_FALSE(updater.reportImmediateActivationPollFailure(
+        false, diagnostics::FailureStage::timeout, PLDM_ERROR_NOT_READY));
+    EXPECT_TRUE(connection->loggingCalls.empty());
+    // Even when all components failed earlier, do not recreate component logs.
+    updater.completeImmediateActivationFailure(false);
+    EXPECT_TRUE(connection->loggingCalls.empty());
+    EXPECT_EQ(manager.legacyCalls, 0U);
+}
+
+TEST_F(DeviceUpdaterTest,
+       immediateActivationPollResponseReportsOneDeviceFailure)
+{
+    DeviceDiagnosticManager manager(event, reqHandler, instanceIdDb, true);
+    auto record = fwDeviceIDRecord;
+    std::get<ApplicableComponents>(record) = {0, 1, 2};
+    DeviceUpdater updater(eid, packageBytes.data(), packageBytes.size(), record,
+                          compImageInfos, compInfo, compIdNameInfo, 512,
+                          &manager);
+    updater.componentUpdaterMap.emplace(0, std::make_pair(nullptr, false));
+    updater.componentUpdaterMap.emplace(1, std::make_pair(nullptr, true));
+    updater.componentUpdaterMap.emplace(2, std::make_pair(nullptr, true));
+    auto& connection =
+        utils::RecordingAsioConnectionProvider::getAsioConnection();
+    std::array<uint8_t, sizeof(pldm_msg_hdr) + sizeof(pldm_get_status_resp)>
+        response{};
+    response[1] = PLDM_FWUP;
+    response[2] = PLDM_GET_STATUS;
+    const auto* message = reinterpret_cast<const pldm_msg*>(response.data());
+    bool reported = false;
+    connection->reset();
+    EXPECT_EQ(updater.processSelfContainedActivationStatusResponse(
+                  message, 0, reported, true),
+              ActivationPollStatus::Failed);
+    EXPECT_TRUE(reported);
+    ASSERT_EQ(connection->loggingCalls.size(), 1U);
+    EXPECT_EQ(connection->loggingCalls.front().messageId,
+              "NvidiaUpdate.1.4.PLDMCommandDecodingFailed");
+    EXPECT_EQ(connection->loggingCalls.front().additionalData.at(
+                  "REDFISH_MESSAGE_ARGS"),
+              "GetStatus,NvBMC,PLDM_ERROR_INVALID_DATA (0x02),00 05 1B");
+    EXPECT_EQ(manager.legacyCalls, 0U);
+
+    connection->reset();
+    reported = false;
+    response[sizeof(pldm_msg_hdr)] = PLDM_ERROR_NOT_READY;
+    EXPECT_EQ(updater.processSelfContainedActivationStatusResponse(
+                  message, sizeof(pldm_get_status_resp), reported, true),
+              ActivationPollStatus::Failed);
+    EXPECT_TRUE(reported);
+    ASSERT_EQ(connection->loggingCalls.size(), 1U);
+    EXPECT_EQ(connection->loggingCalls.front().messageId,
+              "NvidiaUpdate.1.4.SelfContainedActivationStatusCheckFailed");
+    EXPECT_EQ(connection->loggingCalls.front().additionalData.at(
+                  "REDFISH_MESSAGE_ARGS"),
+              "NvBMC,PLDM_ERROR_NOT_READY (0x04)");
+    EXPECT_EQ(manager.legacyCalls, 0U);
+
+    connection->reset();
+    reported = false;
+    response[sizeof(pldm_msg_hdr)] = PLDM_SUCCESS;
+    // DOWNLOAD is a valid wire state, but unexpected during activation.
+    response[sizeof(pldm_msg_hdr) + 1] = PLDM_FD_STATE_DOWNLOAD;
+    response[sizeof(pldm_msg_hdr) + 3] = PLDM_FD_OPERATION_IN_PROGRESS;
+    EXPECT_EQ(updater.processSelfContainedActivationStatusResponse(
+                  message, sizeof(pldm_get_status_resp), reported, true),
+              ActivationPollStatus::Failed);
+    EXPECT_TRUE(reported);
+    ASSERT_EQ(connection->loggingCalls.size(), 1U);
+    EXPECT_EQ(connection->loggingCalls.front().messageId,
+              "NvidiaUpdate.1.4.SelfContainedActivationFailed");
+    EXPECT_EQ(connection->loggingCalls.front().additionalData.at(
+                  "REDFISH_MESSAGE_ARGS"),
+              "NvBMC,CurrentState=0x03; AuxState=0x00; AuxStateStatus=0x00");
+    EXPECT_EQ(manager.legacyCalls, 0U);
+
+    connection->reset();
+    reported = false;
+    response[sizeof(pldm_msg_hdr) + 1] = PLDM_FD_STATE_IDLE;
+    response[sizeof(pldm_msg_hdr) + 3] =
+        PLDM_FD_IDLE_LEARN_COMPONENTS_READ_XFER;
+    EXPECT_EQ(updater.processSelfContainedActivationStatusResponse(
+                  message, sizeof(pldm_get_status_resp), reported, true),
+              ActivationPollStatus::Success);
+    EXPECT_FALSE(reported);
+    EXPECT_TRUE(connection->loggingCalls.empty());
+
+    response[sizeof(pldm_msg_hdr) + 1] = PLDM_FD_STATE_ACTIVATE;
+    response[sizeof(pldm_msg_hdr) + 3] = PLDM_FD_OPERATION_IN_PROGRESS;
+    EXPECT_EQ(updater.processSelfContainedActivationStatusResponse(
+                  message, sizeof(pldm_get_status_resp), reported, true),
+              ActivationPollStatus::InProgress);
+    EXPECT_TRUE(reported);
+    ASSERT_EQ(connection->loggingCalls.size(), 1U);
+    EXPECT_EQ(connection->loggingCalls.front().messageId,
+              "NvidiaUpdate.1.4.SelfContainedActivationFailed");
+    EXPECT_EQ(manager.legacyCalls, 0U);
+
+    connection->reset();
+    reported = false;
+    EXPECT_EQ(updater.processSelfContainedActivationStatusResponse(
+                  message, sizeof(pldm_get_status_resp), reported, false),
+              ActivationPollStatus::InProgress);
+    EXPECT_FALSE(reported);
+    EXPECT_TRUE(connection->loggingCalls.empty());
+
+    // Timed polling keeps its existing decode-failure reporting policy.
+    EXPECT_EQ(updater.processSelfContainedActivationStatusResponse(
+                  message, 0, reported, false),
+              ActivationPollStatus::Failed);
+    EXPECT_FALSE(reported);
+    EXPECT_TRUE(connection->loggingCalls.empty());
+    connection->reset();
+}
+
+TEST_F(DeviceUpdaterTest, activationTimeoutDiagnosticPrecedesDeviceCompletion)
+{
+    class SilentTransport : public PldmTransport
+    {
+      public:
+        SilentTransport() : PldmTransport(NoInit{}) {}
+        pldm_requester_rc_t sendMsg(pldm_tid_t, const void*, size_t) override
+        {
+            return PLDM_REQUESTER_SUCCESS;
+        }
+    } transport;
+    class CompletionOrderManager : public DeviceDiagnosticManager
+    {
+      public:
+        using DeviceDiagnosticManager::DeviceDiagnosticManager;
+        void updateDeviceCompletion(
+            mctp_eid_t endpoint, bool success,
+            std::vector<std::string> names = {}) override
+        {
+            // Inspect the log at completion, rather than just its final state.
+            const auto& calls =
+                utils::RecordingAsioConnectionProvider::getAsioConnection()
+                    ->loggingCalls;
+            EXPECT_EQ(calls.size(), 1U);
+            if (!calls.empty())
+            {
+                EXPECT_EQ(calls.front().messageId,
+                          "NvidiaUpdate.1.4.PLDMCommandResponseTimedOut");
+                EXPECT_EQ(
+                    calls.front().additionalData.at("REDFISH_MESSAGE_ARGS"),
+                    "ActivateFirmware,NvBMC");
+            }
+            DeviceDiagnosticManager::updateDeviceCompletion(endpoint, success,
+                                                            std::move(names));
+        }
+    };
+    requester::Handler<requester::Request> handler(
+        &transport, event, instanceIdDb, false, seconds(1), 0, milliseconds(1));
+    CompletionOrderManager manager(event, handler, instanceIdDb, true);
+    DeviceUpdater updater(eid, packageBytes.data(), packageBytes.size(),
+                          fwDeviceIDRecord, compImageInfos, compInfo,
+                          compIdNameInfo, 512, &manager);
+    auto& connection =
+        utils::RecordingAsioConnectionProvider::getAsioConnection();
+    connection->reset();
+    std::optional<int> result;
+    exec::async_scope scope;
+    auto activate = [&]() -> exec::task<void> {
+        result = co_await updater.sendActivateFirmwareRequest();
+    };
+    scope.spawn(activate());
+    ASSERT_EQ(handler.handlers.size(), 1U);
+    EXPECT_FALSE(result.has_value());
+    const auto key = handler.handlers.begin()->first;
+    EXPECT_EQ(key.command, PLDM_ACTIVATE_FIRMWARE);
+    // The send succeeds but the FD never responds: expire this request only.
+    handler.instanceIdExpiryCallBack(key);
+    stdexec::sync_wait(scope.on_empty());
+    ASSERT_TRUE(result.has_value());
+    EXPECT_EQ(*result, PLDM_ERROR_NOT_READY);
+    EXPECT_EQ(manager.completions, 1U);
+    EXPECT_FALSE(manager.completionStatus);
+    EXPECT_EQ(manager.legacyCalls, 0U);
+    EXPECT_EQ(connection->loggingCalls.size(), 1U);
+    EXPECT_EQ(updater.deviceUpdaterState.current,
+              DeviceUpdaterSequence::Invalid);
+    connection->reset();
+}
+
+TEST_F(DeviceUpdaterTest, activationTimeoutReportsOnceForMultipleComponents)
+{
+    DeviceDiagnosticManager manager(event, reqHandler, instanceIdDb, true);
+    auto record = fwDeviceIDRecord;
+    std::get<ApplicableComponents>(record) = {0, 1, 2};
+    DeviceUpdater updater(eid, packageBytes.data(), packageBytes.size(), record,
+                          compImageInfos, compInfo, compIdNameInfo, 512,
+                          &manager);
+    updater.componentUpdaterMap.emplace(0, std::make_pair(nullptr, false));
+    auto& connection =
+        utils::RecordingAsioConnectionProvider::getAsioConnection();
+    connection->reset();
+
+    updater.reportActivateFirmwareRequestFailure(false, PLDM_ERROR_NOT_READY);
+    ASSERT_EQ(connection->loggingCalls.size(), 1U);
+    EXPECT_EQ(connection->loggingCalls.front().messageId,
+              "NvidiaUpdate.1.4.PLDMCommandResponseTimedOut");
+    EXPECT_EQ(connection->loggingCalls.front().additionalData.at(
+                  "REDFISH_MESSAGE_ARGS"),
+              "ActivateFirmware,NvBMC");
+    EXPECT_EQ(manager.legacyCalls, 0U);
+
+    connection->reset();
+    updater.reportActivateFirmwareRequestFailure(true, PLDM_ERROR_NOT_READY);
+    EXPECT_TRUE(connection->loggingCalls.empty());
+    EXPECT_EQ(manager.legacyCalls, 0U);
+
+    // Non-timeout failures retain their existing reporting behavior.
+    updater.reportActivateFirmwareRequestFailure(true, PLDM_ERROR);
+    EXPECT_TRUE(connection->loggingCalls.empty());
+    EXPECT_EQ(manager.legacyCalls, 2U);
+
+    connection->reset();
+    updater.componentUpdaterMap.emplace(1, std::make_pair(nullptr, false));
+    updater.componentUpdaterMap.emplace(2, std::make_pair(nullptr, false));
+    updater.reportActivateFirmwareRequestFailure(false, PLDM_ERROR_NOT_READY);
+    EXPECT_TRUE(connection->loggingCalls.empty());
+    EXPECT_EQ(manager.legacyCalls, 2U);
+    connection->reset();
+}
 #endif

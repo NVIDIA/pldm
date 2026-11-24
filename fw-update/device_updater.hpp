@@ -431,12 +431,14 @@ class DeviceUpdater
                                       int code, std::string_view bytes = {});
 
   private:
-    void reportActivationFailure(NvidiaUpdateMessage message,
+    bool reportActivationFailure(NvidiaUpdateMessage message,
                                  const std::string& detail);
 
     void reportCommandFailure(pldm_firmware_update_commands command,
                               diagnostics::FailureStage failure, int code,
                               std::string_view bytes = {});
+
+    void reportActivateFirmwareRequestFailure(bool statusLogged, int rc);
 
     /** @brief Component activation method modifications from ApplyComplete
      * responses */
@@ -547,7 +549,7 @@ class DeviceUpdater
      */
     exec::task<int> processActivateFirmwareResponse(
         mctp_eid_t eid, const pldm_msg* response, size_t respMsgLen,
-        uint8_t retryCount);
+        uint8_t retryCount, std::span<const uint8_t> requestBytes = {});
 
     /** @brief Endpoint ID of the firmware device */
     mctp_eid_t eid;
@@ -671,11 +673,32 @@ class DeviceUpdater
      */
     exec::task<void> waitForSelfContainedActivation(uint16_t estimatedTime);
 
-    /** @brief Poll the self-contained activation status without taking action
+    /** @brief Poll the self-contained activation status
+     *
+     *  @param[out] failureReported - A device diagnostic was emitted, so
+     * callers must not add component-failure logs.
+     *
+     *  @param[in] deviceOnlyDiagnostics - Use device diagnostics for immediate
+     * polling failures; retain legacy reporting for timed polling.
      *
      *  @return exec::task<ActivationPollStatus> - The current activation status
      */
-    exec::task<ActivationPollStatus> pollSelfContainedActivationStatus();
+    exec::task<ActivationPollStatus> pollSelfContainedActivationStatus(
+        bool& failureReported, bool deviceOnlyDiagnostics = false);
+
+    /** @brief Finish a failed immediate poll without component logs on NVIDIA.
+     */
+    void completeImmediateActivationFailure(bool failureReported);
+
+    /** @brief Report an immediate GetStatus failure once for the device. */
+    bool reportImmediateActivationPollFailure(
+        bool statusLogged, diagnostics::FailureStage stage, int rc,
+        std::string_view bytes = {});
+
+    /** @brief Decode and classify a self-contained activation status reply. */
+    ActivationPollStatus processSelfContainedActivationStatusResponse(
+        const pldm_msg* response, size_t respMsgLen, bool& failureReported,
+        bool deviceOnlyDiagnostics);
 
     /** @brief Re-query firmware inventory after a successful self-contained
      *         activation so D-Bus reflects the now-running version without

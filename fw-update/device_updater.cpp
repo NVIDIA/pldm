@@ -165,6 +165,23 @@ uint8_t DeviceUpdater::getProgress() const
     return static_cast<uint8_t>((completed * 100) / total);
 }
 
+bool DeviceUpdater::reportActivationFailure(NvidiaUpdateMessage message,
+                                            const std::string& detail)
+{
+    const auto& components = std::get<ApplicableComponents>(fwDeviceIDRecord);
+    for (size_t index = 0; index < components.size(); ++index)
+    {
+        if (isComponentFailed(index))
+        {
+            continue;
+        }
+        const auto device = updateManager->getDeviceName(eid);
+        logFirmwareUpdateMessage(message, {.device = device, .reason = detail});
+        return getNvidiaUpdateMessageDefinition(message).has_value();
+    }
+    return false;
+}
+
 void DeviceUpdater::reportCommandFailure(pldm_firmware_update_commands command,
                                          diagnostics::FailureStage failure,
                                          int code, std::string_view bytes)
@@ -873,6 +890,48 @@ void DeviceUpdater::onResponseSendComplete(bool success)
     }
 }
 
+void DeviceUpdater::reportActivateFirmwareRequestFailure(bool statusLogged,
+                                                         int rc)
+{
+#ifdef OEM_NVIDIA
+    // #61: ActivateFirmware times out for the device, not each component.
+    // A more-specific device-health report already explains the failure.
+    if (rc == PLDM_ERROR_NOT_READY)
+    {
+        if (!statusLogged)
+        {
+            reportCommandFailure(PLDM_ACTIVATE_FIRMWARE,
+                                 diagnostics::FailureStage::timeout, rc);
+        }
+        return;
+    }
+#endif
+    const auto& applicableComponents =
+        std::get<ApplicableComponents>(fwDeviceIDRecord);
+    for (size_t compIndex = 0; compIndex < applicableComponents.size();
+         compIndex++)
+    {
+        if (isComponentFailed(compIndex))
+        {
+            continue;
+        }
+        if (!statusLogged)
+        {
+            updateManager->reportCommandFailure(
+                eid, fwDeviceIDRecord, compIndex, PLDM_ACTIVATE_FIRMWARE,
+                diagnostics::FailureStage::timeout, rc);
+            updateManager->createMessageRegistry(
+                eid, fwDeviceIDRecord, compIndex, activateFailed, "",
+                PLDM_ACTIVATE_FIRMWARE, PLDM_FWUP_TIME_OUT);
+        }
+        else
+        {
+            updateManager->createMessageRegistry(eid, fwDeviceIDRecord,
+                                                 compIndex, activateFailed);
+        }
+    }
+}
+
 exec::task<int> DeviceUpdater::sendActivateFirmwareRequest(uint8_t retryCount)
 {
     pldmRequest.reset();
@@ -898,6 +957,8 @@ exec::task<int> DeviceUpdater::sendActivateFirmwareRequest(uint8_t retryCount)
                                      sizeof(pldm_activate_firmware_req));
     if (rc)
     {
+        reportCommandFailure(PLDM_ACTIVATE_FIRMWARE,
+                             diagnostics::FailureStage::encoding, rc);
         updateManager->instanceIdDb.free(eid, instanceId);
         error("Failed to encode activate firmware req for endpoint ID '{EID}', "
               "response code '{RC}'",
@@ -907,6 +968,10 @@ exec::task<int> DeviceUpdater::sendActivateFirmwareRequest(uint8_t retryCount)
 
     printBuffer(pldm::utils::Tx, request,
                 ("Send ActivateFirmware for EID=" + std::to_string(eid)));
+    // ActivateFirmware is a BMC request. The transport takes ownership of it,
+    // so retain the bytes in case the completion code is INVALID_DATA or
+    // INVALID_LENGTH and diagnosticRequestBytes must be populated.
+    const Request requestBytes(request);
     rc = co_await sendRecvPldmMsgOverMctp(updateManager->handler, eid, request,
                                           &response, &respMsgLen);
     if (rc)
@@ -923,34 +988,15 @@ exec::task<int> DeviceUpdater::sendActivateFirmwareRequest(uint8_t retryCount)
         {
             bool logged = queryDeviceStatusAndLog(eid);
 
+            // Publish the cause before completion can finalize the task.
+            reportActivateFirmwareRequestFailure(logged, rc);
             updateManager->updateDeviceCompletion(eid, false);
             deviceUpdaterState.set(DeviceUpdaterSequence::Invalid);
-            const auto& applicableComponents =
-                std::get<ApplicableComponents>(fwDeviceIDRecord);
-            for (size_t compIndex = 0; compIndex < applicableComponents.size();
-                 compIndex++)
-            {
-                if (isComponentFailed(compIndex))
-                {
-                    continue;
-                }
-                if (!logged)
-                {
-                    updateManager->createMessageRegistry(
-                        eid, fwDeviceIDRecord, compIndex, activateFailed, "",
-                        PLDM_ACTIVATE_FIRMWARE, PLDM_FWUP_TIME_OUT);
-                }
-                else
-                {
-                    updateManager->createMessageRegistry(
-                        eid, fwDeviceIDRecord, compIndex, activateFailed);
-                }
-            }
         }
         co_return rc;
     }
     rc = co_await processActivateFirmwareResponse(eid, response, respMsgLen,
-                                                  retryCount);
+                                                  retryCount, requestBytes);
     if (rc == PLDM_ERROR_INVALID_DATA && retryCount < maxDecodeFailureRetries)
     {
         warning(
@@ -971,7 +1017,7 @@ exec::task<int> DeviceUpdater::sendActivateFirmwareRequest(uint8_t retryCount)
 
 exec::task<int> DeviceUpdater::processActivateFirmwareResponse(
     mctp_eid_t eid, const pldm_msg* response, size_t respMsgLen,
-    uint8_t retryCount)
+    uint8_t retryCount, std::span<const uint8_t> requestBytes)
 {
     printBuffer(pldm::utils::Rx, response, respMsgLen,
                 ("Received ActivateFirmware Response from EID=" +
@@ -986,6 +1032,10 @@ exec::task<int> DeviceUpdater::processActivateFirmwareResponse(
     {
         if (retryCount >= maxDecodeFailureRetries)
         {
+            reportCommandFailure(
+                PLDM_ACTIVATE_FIRMWARE, diagnostics::FailureStage::decoding, rc,
+                diagnostics::packetBytes(response, respMsgLen));
+#ifndef OEM_NVIDIA
             const auto& applicableComponents =
                 std::get<ApplicableComponents>(fwDeviceIDRecord);
             for (size_t compIndex = 0; compIndex < applicableComponents.size();
@@ -999,6 +1049,7 @@ exec::task<int> DeviceUpdater::processActivateFirmwareResponse(
                     eid, fwDeviceIDRecord, compIndex, activateFailed, "",
                     PLDM_ACTIVATE_FIRMWARE, PLDM_ERROR);
             }
+#endif
             error("Failed to decode activate firmware response for endpoint ID "
                   "'{EID}', response code '{RC}'",
                   "EID", eid, "RC", rc);
@@ -1013,9 +1064,18 @@ exec::task<int> DeviceUpdater::processActivateFirmwareResponse(
 
     if (completionCode && completionCode != PLDM_FWUP_ACTIVATION_NOT_REQUIRED)
     {
-        const auto& applicableComponents =
-            std::get<ApplicableComponents>(fwDeviceIDRecord);
-
+        if (completionCode == PLDM_ERROR_INVALID_DATA ||
+            completionCode == PLDM_ERROR_INVALID_LENGTH)
+        {
+            diagnosticRequestBytes = diagnostics::packetBytes(requestBytes);
+        }
+        else
+        {
+            diagnosticRequestBytes.clear();
+        }
+        reportCommandFailure(PLDM_ACTIVATE_FIRMWARE,
+                             diagnostics::FailureStage::completion,
+                             completionCode, diagnosticRequestBytes);
         if (completionCode == PLDM_FWUP_SELF_CONTAINED_ACTIVATION_NOT_PERMITTED)
         {
             error(
@@ -1023,6 +1083,9 @@ exec::task<int> DeviceUpdater::processActivateFirmwareResponse(
                 "EID", eid);
         }
 
+#ifndef OEM_NVIDIA
+        const auto& applicableComponents =
+            std::get<ApplicableComponents>(fwDeviceIDRecord);
         for (size_t compIndex = 0; compIndex < applicableComponents.size();
              compIndex++)
         {
@@ -1034,6 +1097,7 @@ exec::task<int> DeviceUpdater::processActivateFirmwareResponse(
                 eid, fwDeviceIDRecord, compIndex, activateFailed, "",
                 PLDM_ACTIVATE_FIRMWARE, completionCode);
         }
+#endif
         error("Failed to activate firmware response for endpoint ID '{EID}', "
               "completion code '{CC}'",
               "EID", eid, "CC", completionCode);
@@ -1068,7 +1132,13 @@ exec::task<int> DeviceUpdater::processActivateFirmwareResponse(
                  "EID={EID}, checking status immediately",
                  "EID", eid);
 
-            auto status = co_await pollSelfContainedActivationStatus();
+            bool failureReported = false;
+            const bool deviceOnlyDiagnostics =
+                getNvidiaUpdateMessageDefinition(
+                    NvidiaUpdateMessage::pldmCommandEncodingFailed)
+                    .has_value();
+            auto status = co_await pollSelfContainedActivationStatus(
+                failureReported, deviceOnlyDiagnostics);
 
             if (status == ActivationPollStatus::Success)
             {
@@ -1098,20 +1168,7 @@ exec::task<int> DeviceUpdater::processActivateFirmwareResponse(
             }
             else
             {
-                error("Self-contained activation failed for EID={EID}", "EID",
-                      eid);
-
-                const auto& applicableComponents =
-                    std::get<ApplicableComponents>(fwDeviceIDRecord);
-                for (size_t compIndex = 0;
-                     compIndex < applicableComponents.size(); compIndex++)
-                {
-                    updateManager->createMessageRegistry(
-                        eid, fwDeviceIDRecord, compIndex, activateFailed);
-                }
-
-                updateManager->updateDeviceCompletion(eid, false);
-                deviceUpdaterState.set(DeviceUpdaterSequence::Invalid);
+                completeImmediateActivationFailure(failureReported);
             }
         }
     }
@@ -1467,7 +1524,9 @@ exec::task<void> DeviceUpdater::waitForSelfContainedActivation(
             co_return;
         }
 
-        auto status = co_await pollSelfContainedActivationStatus();
+        bool failureReported = false;
+        auto status =
+            co_await pollSelfContainedActivationStatus(failureReported);
 
         if (status == ActivationPollStatus::Success)
         {
@@ -1500,17 +1559,20 @@ exec::task<void> DeviceUpdater::waitForSelfContainedActivation(
                   "EID={EID}",
                   "EID", eid);
 
-            const auto& applicableComponents =
-                std::get<ApplicableComponents>(fwDeviceIDRecord);
-            for (size_t compIndex = 0; compIndex < applicableComponents.size();
-                 compIndex++)
+            if (!failureReported)
             {
-                if (isComponentFailed(compIndex))
+                const auto& applicableComponents =
+                    std::get<ApplicableComponents>(fwDeviceIDRecord);
+                for (size_t compIndex = 0;
+                     compIndex < applicableComponents.size(); compIndex++)
                 {
-                    continue;
+                    if (isComponentFailed(compIndex))
+                    {
+                        continue;
+                    }
+                    updateManager->createMessageRegistry(
+                        eid, fwDeviceIDRecord, compIndex, activateFailed);
                 }
-                updateManager->createMessageRegistry(eid, fwDeviceIDRecord,
-                                                     compIndex, activateFailed);
             }
 
             updateManager->updateDeviceCompletion(eid, false);
@@ -1519,8 +1581,12 @@ exec::task<void> DeviceUpdater::waitForSelfContainedActivation(
         }
     }
 
+    reportActivationFailure(
+        NvidiaUpdateMessage::selfContainedActivationTimedOut,
+        std::to_string(estimatedTime));
     error("Self-contained activation timed out for EID={EID}", "EID", eid);
 
+#ifndef OEM_NVIDIA
     const auto& applicableComponents =
         std::get<ApplicableComponents>(fwDeviceIDRecord);
     for (size_t compIndex = 0; compIndex < applicableComponents.size();
@@ -1533,14 +1599,74 @@ exec::task<void> DeviceUpdater::waitForSelfContainedActivation(
         updateManager->createMessageRegistry(eid, fwDeviceIDRecord, compIndex,
                                              activateFailed);
     }
+#endif
 
     updateManager->updateDeviceCompletion(eid, false);
     deviceUpdaterState.set(DeviceUpdaterSequence::Invalid);
 }
 
-exec::task<ActivationPollStatus>
-    DeviceUpdater::pollSelfContainedActivationStatus()
+void DeviceUpdater::completeImmediateActivationFailure(
+    [[maybe_unused]] bool failureReported)
 {
+    error("Self-contained activation failed for EID={EID}", "EID", eid);
+
+#ifndef OEM_NVIDIA
+    if (!failureReported)
+    {
+        const auto& applicableComponents =
+            std::get<ApplicableComponents>(fwDeviceIDRecord);
+        for (size_t compIndex = 0; compIndex < applicableComponents.size();
+             compIndex++)
+        {
+            updateManager->createMessageRegistry(eid, fwDeviceIDRecord,
+                                                 compIndex, activateFailed);
+        }
+    }
+#endif
+
+    updateManager->updateDeviceCompletion(eid, false);
+    deviceUpdaterState.set(DeviceUpdaterSequence::Invalid);
+}
+
+bool DeviceUpdater::reportImmediateActivationPollFailure(
+    bool statusLogged, diagnostics::FailureStage stage, int rc,
+    std::string_view bytes)
+{
+    if (statusLogged)
+    {
+        return true;
+    }
+    if (stage == diagnostics::FailureStage::timeout &&
+        rc != PLDM_ERROR_NOT_READY)
+    {
+        // A requester/transport return is not a device completion code.
+        return reportActivationFailure(
+            NvidiaUpdateMessage::selfContainedActivationStatusCheckFailed,
+            std::format("GetStatus request failed (rc={})", rc));
+    }
+    const auto& components = std::get<ApplicableComponents>(fwDeviceIDRecord);
+    for (size_t index = 0; index < components.size(); ++index)
+    {
+        if (isComponentFailed(index))
+        {
+            continue;
+        }
+        const auto diagnostic = diagnostics::commandFailure(
+            PLDM_GET_STATUS, stage, updateManager->getDeviceName(eid), rc,
+            bytes);
+        logCommandDiagnostic(diagnostic);
+        return diagnostic.message &&
+               getNvidiaUpdateMessageDefinition(*diagnostic.message)
+                   .has_value();
+    }
+    return false;
+}
+
+exec::task<ActivationPollStatus>
+    DeviceUpdater::pollSelfContainedActivationStatus(bool& failureReported,
+                                                     bool deviceOnlyDiagnostics)
+{
+    failureReported = false;
     auto instanceIdResult = updateManager->instanceIdDb.next(eid);
     if (!instanceIdResult)
     {
@@ -1554,6 +1680,11 @@ exec::task<ActivationPollStatus>
                                     PLDM_GET_STATUS_REQ_BYTES);
     if (rc)
     {
+        if (deviceOnlyDiagnostics)
+        {
+            failureReported = reportImmediateActivationPollFailure(
+                false, diagnostics::FailureStage::encoding, rc);
+        }
         updateManager->instanceIdDb.free(eid, instanceId);
         error("Failed to encode get status req for endpoint ID '{EID}', "
               "response code '{RC}'",
@@ -1582,7 +1713,12 @@ exec::task<ActivationPollStatus>
               "EID", eid, "COMPONENTINDEX", componentIndex);
 
         bool logged = queryDeviceStatusAndLog(eid);
-        if (!logged)
+        if (deviceOnlyDiagnostics)
+        {
+            failureReported = reportImmediateActivationPollFailure(
+                logged, diagnostics::FailureStage::timeout, rc);
+        }
+        else if (!logged)
         {
             auto [messageStatus, oemMessageId, oemMessageError, oemResolution] =
                 getOemMessage(PLDM_GET_STATUS, COMMAND_TIMEOUT);
@@ -1600,6 +1736,15 @@ exec::task<ActivationPollStatus>
                 ("Received GetStatus Response from EID=" +
                  std::to_string(eid)));
 
+    co_return processSelfContainedActivationStatusResponse(
+        response, respMsgLen, failureReported, deviceOnlyDiagnostics);
+}
+
+ActivationPollStatus
+    DeviceUpdater::processSelfContainedActivationStatusResponse(
+        const pldm_msg* response, size_t respMsgLen, bool& failureReported,
+        bool deviceOnlyDiagnostics)
+{
     uint8_t completionCode = 0;
     uint8_t currentState = 0;
     uint8_t previousState = 0;
@@ -1609,45 +1754,68 @@ exec::task<ActivationPollStatus>
     uint8_t reasonCode = 0;
     bitfield32_t updateOptionFlagsEnabled{};
 
-    rc = decode_get_status_resp(
+    const auto rc = decode_get_status_resp(
         response, respMsgLen, &completionCode, &currentState, &previousState,
         &auxState, &auxStateStatus, &progressPercent, &reasonCode,
         &updateOptionFlagsEnabled);
     if (rc)
     {
+        if (deviceOnlyDiagnostics)
+        {
+            failureReported = reportImmediateActivationPollFailure(
+                false, diagnostics::FailureStage::decoding, rc,
+                diagnostics::packetBytes(response, respMsgLen));
+        }
         error("Failed to decode get status poll response for endpoint ID "
               "'{EID}', response code '{RC}'",
               "EID", eid, "RC", rc);
-        co_return ActivationPollStatus::Failed;
+        return ActivationPollStatus::Failed;
     }
 
     if (completionCode)
     {
+        failureReported = reportActivationFailure(
+            NvidiaUpdateMessage::selfContainedActivationStatusCheckFailed,
+            diagnostics::codeName(PLDM_GET_STATUS,
+                                  diagnostics::FailureStage::completion,
+                                  completionCode));
         error("GetStatus poll response failed with completion code '{CC}', "
               "EID={EID}",
               "CC", completionCode, "EID", eid);
-        co_return ActivationPollStatus::Failed;
+        return ActivationPollStatus::Failed;
     }
 
     if (currentState == PLDM_FD_STATE_IDLE &&
         auxState == PLDM_FD_IDLE_LEARN_COMPONENTS_READ_XFER)
     {
         info("Activation poll: success detected for EID={EID}", "EID", eid);
-        co_return ActivationPollStatus::Success;
+        return ActivationPollStatus::Success;
     }
     if (currentState == PLDM_FD_STATE_ACTIVATE &&
         auxState == PLDM_FD_OPERATION_IN_PROGRESS)
     {
         info("Activation poll: still in progress for EID={EID}", "EID", eid);
-        co_return ActivationPollStatus::InProgress;
+        if (deviceOnlyDiagnostics)
+        {
+            // The zero-estimate path already treats InProgress as a failure.
+            failureReported = reportActivationFailure(
+                NvidiaUpdateMessage::selfContainedActivationFailed,
+                "GetStatus still reports activation in progress after zero estimated activation time");
+        }
+        return ActivationPollStatus::InProgress;
     }
 
+    failureReported = reportActivationFailure(
+        NvidiaUpdateMessage::selfContainedActivationFailed,
+        std::format(
+            "CurrentState=0x{:02X}; AuxState=0x{:02X}; AuxStateStatus=0x{:02X}",
+            currentState, auxState, auxStateStatus));
     error("Activation poll returned unexpected state for endpoint ID "
           "{EID}, FD state={STATE}, auxState={AUXSTATE}, "
           "auxStateStatus={AUXSTATUS}",
           "EID", eid, "STATE", currentState, "AUXSTATE", auxState, "AUXSTATUS",
           auxStateStatus);
-    co_return ActivationPollStatus::Failed;
+    return ActivationPollStatus::Failed;
 }
 
 exec::task<void> DeviceUpdater::refreshInventoryAfterActivation()
