@@ -466,9 +466,9 @@ TEST(error_handling, firmwareUpdateCommandNameCoversAllCommands)
         EXPECT_EQ(firmwareUpdateCommandName(testCase.command), testCase.name);
     }
 
-    EXPECT_TRUE(firmwareUpdateCommandName(
-                    static_cast<pldm_firmware_update_commands>(0x7F))
-                    .empty());
+    EXPECT_EQ(firmwareUpdateCommandName(
+                  static_cast<pldm_firmware_update_commands>(0x7F)),
+              "0x7F");
 }
 
 TEST(error_handling, unknownNvidiaUpdateMessageHasNoDefinition)
@@ -511,8 +511,8 @@ TEST(error_handling, nvidiaUpdateMessageArgumentsUseDefaults)
         NvidiaUpdateMessage::firmwarePackageNoMatchingDevices);
     ASSERT_TRUE(definition.has_value());
     NvidiaUpdateMessageDefinition unknownArguments = *definition;
-    // 15 stays inside the enumeration's value range but names no layout.
-    unknownArguments.argumentType = static_cast<Arg>(15);
+    // 31 is representable by this enum but does not name an argument layout.
+    unknownArguments.argumentType = static_cast<Arg>(31);
     EXPECT_TRUE(nvidiaUpdateMessageArguments(unknownArguments, {}).empty());
 }
 #endif

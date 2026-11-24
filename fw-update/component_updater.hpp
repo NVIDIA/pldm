@@ -414,6 +414,10 @@ class ComponentUpdater
      */
     uint32_t maxTransferSize;
 
+    // Diagnostic snapshot of UpdateComponent request if device rejects the
+    // command request with ERROR_INVALID_DATA or ERROR_INVALID_LENGTH
+    std::string diagnosticRequestBytes;
+
     /**
      *  @brief To update the status of fw update of the FD */
     UpdateManagerBase* updateManager;

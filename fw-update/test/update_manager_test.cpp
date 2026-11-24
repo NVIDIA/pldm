@@ -4093,3 +4093,35 @@ TEST_F(UpdateManagerTest, diagnosticDeviceNameUsesEntityManagerTarget)
     EXPECT_EQ(updateManager.getDeviceName(7), "ERoT_GPU_0");
     EXPECT_EQ(updateManager.getDeviceName(8), "eid:8");
 }
+
+TEST_F(UpdateManagerTest, commandDiagnosticDeviceNameUsesEntityManagerTarget)
+{
+    UpdateManager updateManager(event, reqHandler, instanceIdDb, descriptorMap,
+                                componentInfoMap, componentNameMap, true,
+                                nullptr);
+    EXPECT_EQ(updateManager.getDeviceName(7), "eid:7");
+    updateManager.targetNameCallback = [](mctp_eid_t eid) {
+        return eid == 7 ? std::string("ERoT_GPU_0") : std::string{};
+    };
+    EXPECT_EQ(updateManager.getDeviceName(7), "ERoT_GPU_0");
+    EXPECT_EQ(updateManager.getDeviceName(8), "eid:8");
+
+    auto& connection =
+        pldm::utils::RecordingAsioConnectionProvider::getAsioConnection();
+    connection->reset();
+    // Device-level diagnostics must not need a package parser or component.
+    updateManager.reportCommandFailure(7, {}, 0, PLDM_REQUEST_UPDATE,
+                                       diagnostics::FailureStage::timeout, 0);
+    ASSERT_EQ(connection->loggingCalls.size(), 1U);
+    EXPECT_EQ(connection->loggingCalls.front().additionalData.at(
+                  "REDFISH_MESSAGE_ARGS"),
+              "RequestUpdate,ERoT_GPU_0");
+
+    connection->reset();
+    updateManager.reportCommandFailure(8, {}, 0, PLDM_REQUEST_UPDATE,
+                                       diagnostics::FailureStage::timeout, 0);
+    ASSERT_EQ(connection->loggingCalls.size(), 1U);
+    EXPECT_EQ(connection->loggingCalls.front().additionalData.at(
+                  "REDFISH_MESSAGE_ARGS"),
+              "RequestUpdate,eid:8");
+}

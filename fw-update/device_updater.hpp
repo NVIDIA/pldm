@@ -556,6 +556,11 @@ class DeviceUpdater
      */
     uint32_t maxTransferSize;
 
+    // Bounded diagnostic snapshot of RequestUpdate, PassComponentTable, and
+    // ActivateFirmware request if device rejects the
+    // command request with ERROR_INVALID_DATA or ERROR_INVALID_LENGTH
+    std::string diagnosticRequestBytes;
+
     /** @brief To update the status of fw update of the FD */
     UpdateManagerBase* updateManager;
 

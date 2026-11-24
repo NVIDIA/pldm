@@ -112,6 +112,7 @@ endforeach
 tests = [
     'activation_real_update_manager_test',
     'activation_test',
+    'command_diagnostics_test',
     'component_updater_test',
     'config_internal_test',
     'config_test',

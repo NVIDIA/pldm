@@ -711,6 +711,15 @@ std::string UpdateManager::getDeviceName(mctp_eid_t eid) const
     return std::format("eid:{}", static_cast<unsigned>(eid));
 }
 
+void UpdateManagerBase::reportCommandFailure(
+    mctp_eid_t eid, const FirmwareDeviceIDRecord& /*record*/,
+    size_t /*compIndex*/, pldm_firmware_update_commands command,
+    diagnostics::FailureStage failure, int code, std::string_view bytes)
+{
+    logCommandDiagnostic(diagnostics::commandFailure(
+        command, failure, getDeviceName(eid), code, bytes));
+}
+
 void UpdateManager::createMessageRegistry(
     mctp_eid_t eid, const FirmwareDeviceIDRecord& fwDeviceIDRecord,
     size_t compIndex, const std::string& messageID,

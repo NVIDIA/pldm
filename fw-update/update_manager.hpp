@@ -16,6 +16,7 @@
  */
 #pragma once
 
+#include "command_diagnostics.hpp"
 #include "common/instance_id.hpp"
 #include "common/mmap_stream.hpp"
 #include "common/types.hpp"
@@ -157,6 +158,13 @@ class UpdateManagerBase
     /** @brief Entity-manager MCTP target name, or an EID diagnostic fallback.
      */
     virtual std::string getDeviceName(mctp_eid_t eid) const;
+
+    /** @brief Supplemental reporting only; never changes the update flow. */
+    void reportCommandFailure(
+        mctp_eid_t eid, const FirmwareDeviceIDRecord& record, size_t compIndex,
+        pldm_firmware_update_commands command,
+        diagnostics::FailureStage failure, int code,
+        std::string_view bytes = {});
 
     virtual void createMessageRegistry(
         mctp_eid_t /*eid*/, const FirmwareDeviceIDRecord& /*fwDeviceIDRecord*/,

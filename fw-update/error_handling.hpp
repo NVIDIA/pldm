@@ -65,6 +65,8 @@ using CommandMapping = std::map<pldm_firmware_update_commands, ErrorMapping>;
 using CommandToCompCompatibilityMap =
     std::map<pldm_firmware_update_commands, CompCompatibilityMapping>;
 
+ErrorCode constexpr fwUpdateBlocked = 0xD0;
+
 #ifdef OEM_NVIDIA
 ErrorCode constexpr reqGrantError = 0x70;
 ErrorCode constexpr writeProtectEnabled = 0x71;
@@ -78,7 +80,6 @@ ErrorCode constexpr skuMismatch = 0x97;
 ErrorCode constexpr firmwarePackageSizeFailure = 0x98;
 ErrorCode constexpr apReqGrantOnHold = 0x99;
 ErrorCode constexpr applyAuthFailure = 0xB0;
-ErrorCode constexpr fwUpdateBlocked = 0xD0;
 #endif
 
 enum class NvidiaUpdateMessage
@@ -116,6 +117,26 @@ enum class NvidiaUpdateMessage
     firmwareImageGenericError,
     applyCompleteTimedOut,
     pldmCommandTimedOut,
+    pldmCommandFailed,
+    pldmCommandEncodingFailed,
+    pldmCommandDecodingFailed,
+    pldmCommandResponseTimedOut,
+    pldmCommandInputInvalid,
+    pldmDeviceNotReady,
+    firmwareDeviceAlreadyInUpdateMode,
+    firmwareDeviceUnableToEnterUpdateMode,
+    firmwareUpdateRetryRequested,
+    firmwareDeviceUpdateIncomplete,
+    selfContainedActivationNotPermitted,
+    pldmComponentResponseFailed,
+    componentUpdateRejected,
+    componentImageNotSupported,
+    componentImageSetIncomplete,
+    componentUpdateImageSetIncomplete,
+    selfContainedActivationTimedOut,
+    selfContainedActivationStatusCheckFailed,
+    selfContainedActivationFailed,
+
 };
 
 enum class NvidiaUpdateMessageArgumentType
@@ -135,6 +156,15 @@ enum class NvidiaUpdateMessageArgumentType
     component,
     componentVersionPackageVersion,
     commandComponent,
+    commandDeviceCode,
+    commandDeviceCodeSnapshot,
+    commandDevice,
+    deviceCommand,
+    device,
+    deviceComponentCode,
+    deviceComponentPackageVersion,
+    deviceComponent,
+    deviceCode,
 };
 
 enum class NvidiaUpdateMessageSeverity
@@ -368,6 +398,120 @@ inline std::optional<NvidiaUpdateMessageDefinition>
                 "Retry the firmware update. If the failure persists, collect the BMC and target-device logs and contact support.",
                 NvidiaUpdateMessageArgumentType::component,
                 NvidiaUpdateMessageSeverity::critical};
+        case NvidiaUpdateMessage::pldmCommandFailed:
+            return NvidiaUpdateMessageDefinition{
+                "NvidiaUpdate.1.4.PLDMCommandFailed",
+                "Retry the firmware update. If the failure recurs, collect the BMC and target-device logs and contact support.",
+                NvidiaUpdateMessageArgumentType::commandDeviceCode,
+                NvidiaUpdateMessageSeverity::critical};
+        case NvidiaUpdateMessage::pldmCommandEncodingFailed:
+            return NvidiaUpdateMessageDefinition{
+                "NvidiaUpdate.1.4.PLDMCommandEncodingFailed",
+                "Retry the firmware update. If the failure recurs, collect the BMC logs and contact support.",
+                NvidiaUpdateMessageArgumentType::commandDeviceCode,
+                NvidiaUpdateMessageSeverity::critical};
+        case NvidiaUpdateMessage::pldmCommandDecodingFailed:
+            return NvidiaUpdateMessageDefinition{
+                "NvidiaUpdate.1.4.PLDMCommandDecodingFailed",
+                "Retry the firmware update. If the failure recurs, collect the BMC and target-device logs and contact support.",
+                NvidiaUpdateMessageArgumentType::commandDeviceCodeSnapshot,
+                NvidiaUpdateMessageSeverity::critical};
+        case NvidiaUpdateMessage::pldmCommandResponseTimedOut:
+            return NvidiaUpdateMessageDefinition{
+                "NvidiaUpdate.1.4.PLDMCommandResponseTimedOut",
+                "Retry the firmware update. If the failure recurs, collect the BMC and target-device logs and contact support.",
+                NvidiaUpdateMessageArgumentType::commandDevice,
+                NvidiaUpdateMessageSeverity::critical};
+        case NvidiaUpdateMessage::pldmCommandInputInvalid:
+            return NvidiaUpdateMessageDefinition{
+                "NvidiaUpdate.1.4.PLDMCommandInputInvalid",
+                "Retry the firmware update. If the failure recurs, collect the BMC and target-device logs, including the request bytes, and contact support.",
+                NvidiaUpdateMessageArgumentType::commandDeviceCodeSnapshot,
+                NvidiaUpdateMessageSeverity::critical};
+        case NvidiaUpdateMessage::pldmDeviceNotReady:
+            return NvidiaUpdateMessageDefinition{
+                "NvidiaUpdate.1.4.PLDMDeviceNotReady",
+                "Wait for the device to become ready, then retry the firmware update. If the failure recurs, collect the BMC and target-device logs and contact support.",
+                NvidiaUpdateMessageArgumentType::deviceCommand,
+                NvidiaUpdateMessageSeverity::critical};
+        case NvidiaUpdateMessage::firmwareDeviceAlreadyInUpdateMode:
+            return NvidiaUpdateMessageDefinition{
+                "NvidiaUpdate.1.4.FirmwareDeviceAlreadyInUpdateMode",
+                "Wait for the existing firmware update to complete, then retry. If the device remains in update mode, collect the BMC and target-device logs and contact support.",
+                NvidiaUpdateMessageArgumentType::deviceCommand,
+                NvidiaUpdateMessageSeverity::critical};
+        case NvidiaUpdateMessage::firmwareDeviceUnableToEnterUpdateMode:
+            return NvidiaUpdateMessageDefinition{
+                "NvidiaUpdate.1.4.FirmwareDeviceUnableToEnterUpdateMode",
+                "Wait for background copy operation to complete and rate limit threshold to be cleared.",
+                NvidiaUpdateMessageArgumentType::device,
+                NvidiaUpdateMessageSeverity::critical};
+        case NvidiaUpdateMessage::firmwareUpdateRetryRequested:
+            return NvidiaUpdateMessageDefinition{
+                "NvidiaUpdate.1.4.FirmwareUpdateRetryRequested",
+                "Retry the firmware update. If the failure recurs, collect the BMC and target-device logs and contact support.",
+                NvidiaUpdateMessageArgumentType::deviceCommand,
+                NvidiaUpdateMessageSeverity::critical};
+        case NvidiaUpdateMessage::firmwareDeviceUpdateIncomplete:
+            return NvidiaUpdateMessageDefinition{
+                "NvidiaUpdate.1.4.FirmwareDeviceUpdateIncomplete",
+                "Retry the complete firmware update so all required component images for the device are applied before activation. If the failure recurs, collect the BMC and target-device logs and contact support.",
+                NvidiaUpdateMessageArgumentType::device,
+                NvidiaUpdateMessageSeverity::critical};
+        case NvidiaUpdateMessage::selfContainedActivationNotPermitted:
+            return NvidiaUpdateMessageDefinition{
+                "NvidiaUpdate.1.4.SelfContainedActivationNotPermitted",
+                "Use the device's supported firmware activation method. If live firmware activation is expected to be supported, collect the BMC and target-device logs and contact support.",
+                NvidiaUpdateMessageArgumentType::device,
+                NvidiaUpdateMessageSeverity::critical};
+        case NvidiaUpdateMessage::pldmComponentResponseFailed:
+            return NvidiaUpdateMessageDefinition{
+                "NvidiaUpdate.1.4.PLDMComponentResponseFailed",
+                "No action is required for this message alone. The update continues using the existing component-update policy. If the update fails, use a compatible and complete firmware package and retry.",
+                NvidiaUpdateMessageArgumentType::deviceComponentCode,
+                NvidiaUpdateMessageSeverity::informational};
+        case NvidiaUpdateMessage::componentUpdateRejected:
+            return NvidiaUpdateMessageDefinition{
+                "NvidiaUpdate.1.4.ComponentUpdateRejected",
+                "Retry the firmware update. If the failure recurs, collect the BMC and target-device logs and contact support.",
+                NvidiaUpdateMessageArgumentType::deviceComponentCode,
+                NvidiaUpdateMessageSeverity::critical};
+        case NvidiaUpdateMessage::componentImageNotSupported:
+            return NvidiaUpdateMessageDefinition{
+                "NvidiaUpdate.1.4.ComponentImageNotSupported",
+                "No action is required for this message alone. The update continues using the existing component-update policy. If the update fails, use a compatible and complete firmware package and retry.",
+                NvidiaUpdateMessageArgumentType::deviceComponentPackageVersion,
+                NvidiaUpdateMessageSeverity::informational};
+        case NvidiaUpdateMessage::componentImageSetIncomplete:
+            return NvidiaUpdateMessageDefinition{
+                "NvidiaUpdate.1.4.ComponentImageSetIncomplete",
+                "No action is required for this message alone. The update continues using the existing component-update policy. If the update fails, use a compatible and complete firmware package and retry.",
+                NvidiaUpdateMessageArgumentType::deviceComponent,
+                NvidiaUpdateMessageSeverity::informational};
+        case NvidiaUpdateMessage::componentUpdateImageSetIncomplete:
+            return NvidiaUpdateMessageDefinition{
+                "NvidiaUpdate.1.4.ComponentUpdateRejected",
+                "Verify that the firmware package contains a compatible and complete image set for the target, then retry the firmware update. If the failure recurs, collect the BMC and target-device logs and contact support.",
+                NvidiaUpdateMessageArgumentType::deviceComponentCode,
+                NvidiaUpdateMessageSeverity::critical};
+        case NvidiaUpdateMessage::selfContainedActivationTimedOut:
+            return NvidiaUpdateMessageDefinition{
+                "NvidiaUpdate.1.4.SelfContainedActivationTimedOut",
+                "Retry the firmware update. If the failure recurs, collect the BMC and target-device logs and contact support.",
+                NvidiaUpdateMessageArgumentType::deviceCode,
+                NvidiaUpdateMessageSeverity::critical};
+        case NvidiaUpdateMessage::selfContainedActivationStatusCheckFailed:
+            return NvidiaUpdateMessageDefinition{
+                "NvidiaUpdate.1.4.SelfContainedActivationStatusCheckFailed",
+                "Retry the firmware update. If the failure recurs, collect the BMC and target-device logs and contact support.",
+                NvidiaUpdateMessageArgumentType::deviceCode,
+                NvidiaUpdateMessageSeverity::critical};
+        case NvidiaUpdateMessage::selfContainedActivationFailed:
+            return NvidiaUpdateMessageDefinition{
+                "NvidiaUpdate.1.4.SelfContainedActivationFailed",
+                "Retry the firmware update. If the failure recurs, collect the BMC and target-device logs and contact support.",
+                NvidiaUpdateMessageArgumentType::deviceCode,
+                NvidiaUpdateMessageSeverity::critical};
         case NvidiaUpdateMessage::pldmCommandTimedOut:
             return NvidiaUpdateMessageDefinition{
                 "NvidiaUpdate.1.3.PLDMCommandTimedOut",
@@ -395,6 +539,7 @@ struct NvidiaUpdateMessageFacts
     std::string_view componentVersion{};
     std::string_view command{};
     std::string_view reason{};
+    std::string_view packetSnapshot{};
     std::string_view signatureVersion{};
     std::optional<uint32_t> comparisonStamp{};
     std::optional<uint32_t> expectedChecksum{};
@@ -403,8 +548,11 @@ struct NvidiaUpdateMessageFacts
     std::optional<uint32_t> componentSize{};
 };
 
-/** @brief Name of a PLDM firmware update command for message arguments. */
-inline std::string_view firmwareUpdateCommandName(
+/** @brief Name of a PLDM firmware update command for message arguments.
+ *
+ *  An unknown command is reported as its hexadecimal value.
+ */
+inline std::string firmwareUpdateCommandName(
     pldm_firmware_update_commands command)
 {
     switch (command)
@@ -436,7 +584,7 @@ inline std::string_view firmwareUpdateCommandName(
         case PLDM_CANCEL_UPDATE:
             return "CancelUpdate";
         default:
-            return "";
+            return std::format("0x{:02X}", static_cast<unsigned>(command));
     }
 }
 
@@ -505,6 +653,29 @@ inline std::vector<std::string> nvidiaUpdateMessageArguments(
             return {std::string{facts.component},
                     std::string{facts.componentVersion},
                     std::string{facts.packageVersion}};
+        case Arg::commandDeviceCode:
+            return {std::string{facts.command}, std::string{facts.device},
+                    std::string{facts.reason}};
+        case Arg::commandDeviceCodeSnapshot:
+            return {std::string{facts.command}, std::string{facts.device},
+                    std::string{facts.reason},
+                    std::string{facts.packetSnapshot}};
+        case Arg::commandDevice:
+            return {std::string{facts.command}, std::string{facts.device}};
+        case Arg::deviceCommand:
+            return {std::string{facts.device}, std::string{facts.command}};
+        case Arg::device:
+            return {std::string{facts.device}};
+        case Arg::deviceComponentCode:
+            return {std::string{facts.device}, std::string{facts.component},
+                    std::string{facts.reason}};
+        case Arg::deviceComponentPackageVersion:
+            return {std::string{facts.device}, std::string{facts.component},
+                    std::string{facts.packageVersion}};
+        case Arg::deviceComponent:
+            return {std::string{facts.device}, std::string{facts.component}};
+        case Arg::deviceCode:
+            return {std::string{facts.device}, std::string{facts.reason}};
         case Arg::commandComponent:
             return {std::string{facts.command}, std::string{facts.component}};
     }
@@ -513,7 +684,8 @@ inline std::vector<std::string> nvidiaUpdateMessageArguments(
 
 inline void logNvidiaUpdateMessage(
     const NvidiaUpdateMessageDefinition& definition,
-    const NvidiaUpdateMessageFacts& facts)
+    const NvidiaUpdateMessageFacts& facts,
+    std::optional<LogLevel> overrideLevel = std::nullopt)
 {
     const auto level =
         definition.severity == NvidiaUpdateMessageSeverity::informational
@@ -521,11 +693,13 @@ inline void logNvidiaUpdateMessage(
             : LogLevel::Critical;
     createLogEntry(std::string{definition.messageId},
                    nvidiaUpdateMessageArguments(definition, facts),
-                   std::string{definition.resolution}, "FWUpdate", level);
+                   std::string{definition.resolution}, "FWUpdate",
+                   overrideLevel.value_or(level));
 }
 
-inline void logNvidiaUpdateMessage(NvidiaUpdateMessage message,
-                                   const NvidiaUpdateMessageFacts& facts = {})
+inline void logNvidiaUpdateMessage(
+    NvidiaUpdateMessage message, const NvidiaUpdateMessageFacts& facts = {},
+    std::optional<LogLevel> overrideLevel = std::nullopt)
 {
     const auto definition = getNvidiaUpdateMessageDefinition(message);
     if (!definition)
@@ -534,29 +708,33 @@ inline void logNvidiaUpdateMessage(NvidiaUpdateMessage message,
               static_cast<unsigned>(message));
         return;
     }
-    logNvidiaUpdateMessage(*definition, facts);
+    logNvidiaUpdateMessage(*definition, facts, overrideLevel);
 }
 
-inline void logFirmwareUpdateMessage(NvidiaUpdateMessage message,
-                                     const NvidiaUpdateMessageFacts& facts = {})
+inline void logFirmwareUpdateMessage(
+    NvidiaUpdateMessage message, const NvidiaUpdateMessageFacts& facts = {},
+    std::optional<LogLevel> overrideLevel = std::nullopt)
 {
-    logNvidiaUpdateMessage(message, facts);
+    logNvidiaUpdateMessage(message, facts, overrideLevel);
 }
 
 inline void logFirmwareUpdateMessage(
     const NvidiaUpdateMessageDefinition& definition,
-    const NvidiaUpdateMessageFacts& facts)
+    const NvidiaUpdateMessageFacts& facts,
+    std::optional<LogLevel> overrideLevel = std::nullopt)
 {
-    logNvidiaUpdateMessage(definition, facts);
+    logNvidiaUpdateMessage(definition, facts, overrideLevel);
 }
 #else
 
 inline void logFirmwareUpdateMessage(NvidiaUpdateMessage,
-                                     const NvidiaUpdateMessageFacts& = {})
+                                     const NvidiaUpdateMessageFacts& = {},
+                                     std::optional<LogLevel> = std::nullopt)
 {}
 
 inline void logFirmwareUpdateMessage(const NvidiaUpdateMessageDefinition&,
-                                     const NvidiaUpdateMessageFacts&)
+                                     const NvidiaUpdateMessageFacts&,
+                                     std::optional<LogLevel> = std::nullopt)
 {}
 
 #endif
