@@ -288,7 +288,7 @@ TEST(error_handling, getNvidiaUpdateMessageDefinition)
         {Message::firmwareImageSizeVerificationFailed,
          "NvidiaUpdate.1.3.ComponentImageVerificationFailed",
          ArgumentType::componentVersionPackageVersionReason, Severity::critical,
-         "image size check failed (VerifyComplete: OEM firmwarePackageSizeFailure (0x98))"},
+         "image size check failed (VerifyComplete: 0x98)"},
         {Message::firmwareImageGenericVerificationFailed,
          "NvidiaUpdate.1.3.ComponentImageVerificationFailed",
          ArgumentType::componentVersionPackageVersionReason, Severity::critical,

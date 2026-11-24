@@ -786,14 +786,9 @@ Response ComponentUpdater::verifyComplete(const pldm_msg* request,
     auto rc = decode_verify_complete_req(request, payloadLength, &verifyResult);
     if (rc)
     {
-        auto [messageStatus, oemMessageId, oemMessageError,
-              oemResolution] = getOemMessage(PLDM_VERIFY_COMPLETE, PLDM_ERROR);
-        if (messageStatus)
-        {
-            updateManager->createMessageRegistryResourceErrors(
-                eid, fwDeviceIDRecord, componentIndex, oemMessageId,
-                oemMessageError, oemResolution);
-        }
+        reportCommandFailure(PLDM_VERIFY_COMPLETE,
+                             diagnostics::FailureStage::decoding, rc,
+                             diagnostics::packetBytes(request, payloadLength));
         error(
             "Failed to decode verify complete request of endpoint ID '{EID}', response code '{RC}'",
             "EID", eid, "RC", rc);
@@ -809,8 +804,7 @@ Response ComponentUpdater::verifyComplete(const pldm_msg* request,
         pldmRequest = std::make_unique<sdeventplus::source::Defer>(
             updateManager->event, [this](EventBase&) {
                 completeFailedStatusHandler(verificationFailed,
-                                            PLDM_VERIFY_COMPLETE,
-                                            PLDM_ERROR_INVALID_DATA);
+                                            PLDM_VERIFY_COMPLETE);
             });
         return response;
     }

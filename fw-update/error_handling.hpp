@@ -352,7 +352,7 @@ inline std::optional<NvidiaUpdateMessageDefinition>
                 NvidiaUpdateMessageArgumentType::
                     componentVersionPackageVersionReason,
                 NvidiaUpdateMessageSeverity::critical,
-                "image size check failed (VerifyComplete: OEM firmwarePackageSizeFailure (0x98))"};
+                "image size check failed (VerifyComplete: 0x98)"};
         case NvidiaUpdateMessage::firmwareImageGenericVerificationFailed:
             return NvidiaUpdateMessageDefinition{
                 "NvidiaUpdate.1.3.ComponentImageVerificationFailed",
@@ -364,7 +364,7 @@ inline std::optional<NvidiaUpdateMessageDefinition>
         case NvidiaUpdateMessage::firmwareImageSecurityChecksFailed:
             return NvidiaUpdateMessageDefinition{
                 "NvidiaUpdate.1.3.ComponentImageVerificationFailed",
-                "Retry the firmware update with a known-good firmware package. If the failure persists, collect the BMC and target-device logs and contact support.",
+                "Use a firmware package authorized for the target device and satisfying its security policy, then retry the firmware update. If the failure recurs, collect the BMC and target-device logs and contact support.",
                 NvidiaUpdateMessageArgumentType::
                     componentVersionPackageVersionReason,
                 NvidiaUpdateMessageSeverity::critical,
@@ -372,7 +372,7 @@ inline std::optional<NvidiaUpdateMessageDefinition>
         case NvidiaUpdateMessage::firmwareImageTransferIncomplete:
             return NvidiaUpdateMessageDefinition{
                 "NvidiaUpdate.1.3.ComponentImageVerificationFailed",
-                "Retry the firmware update with a known-good firmware package. If the failure persists, collect the BMC and target-device logs and contact support.",
+                "Retry the firmware update. If the failure recurs, collect the BMC and target-device logs and investigate the component-transfer path.",
                 NvidiaUpdateMessageArgumentType::
                     componentVersionPackageVersionReason,
                 NvidiaUpdateMessageSeverity::critical,
@@ -380,7 +380,7 @@ inline std::optional<NvidiaUpdateMessageDefinition>
         case NvidiaUpdateMessage::firmwareImageSecurityRevisionFailed:
             return NvidiaUpdateMessageDefinition{
                 "NvidiaUpdate.1.3.ComponentImageVerificationFailed",
-                "Retry the firmware update with a known-good firmware package. If the failure persists, collect the BMC and target-device logs and contact support.",
+                "Use a firmware image with a security version that meets or exceeds the device's requirement, then retry the firmware update. If the failure recurs, collect the BMC and target-device logs and contact support.",
                 NvidiaUpdateMessageArgumentType::
                     componentVersionPackageVersionReason,
                 NvidiaUpdateMessageSeverity::critical,

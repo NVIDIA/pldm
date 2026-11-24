@@ -2513,10 +2513,9 @@ TEST_F(UpdateManagerTest, verifyFailuresUseComponentPackageMessages)
         TestCase{imageAuthFailure,
                  "NvidiaUpdate.1.3.ComponentImageAuthenticationFailed", ""},
         TestCase{skuMismatch, "NvidiaUpdate.1.3.ComponentImageSkuMismatch", ""},
-        TestCase{
-            firmwarePackageSizeFailure,
-            "NvidiaUpdate.1.3.ComponentImageVerificationFailed",
-            "image size check failed (VerifyComplete: OEM firmwarePackageSizeFailure (0x98))"},
+        TestCase{firmwarePackageSizeFailure,
+                 "NvidiaUpdate.1.3.ComponentImageVerificationFailed",
+                 "image size check failed (VerifyComplete: 0x98)"},
         TestCase{
             PLDM_FWUP_VERIFY_ERROR_VERIFICATION_FAILURE,
             "NvidiaUpdate.1.3.ComponentImageVerificationFailed",
