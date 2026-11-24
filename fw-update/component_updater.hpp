@@ -29,6 +29,7 @@
 
 #include <chrono>
 #include <fstream>
+#include <optional>
 
 namespace pldm
 {
@@ -482,11 +483,12 @@ class ComponentUpdater
      *                         verificationFailed, applyFailed)
      *  @param[in] command - PLDM command type (PLDM_TRANSFER_COMPLETE,
      *                       PLDM_VERIFY_COMPLETE, PLDM_APPLY_COMPLETE)
-     *  @param[in] result - Result code from the complete request
+     *  @param[in] result - Decoded device result, or absent when decoding
+     * failed
      */
-    void completeFailedStatusHandler(const std::string& messageId,
-                                     pldm_firmware_update_commands command,
-                                     uint8_t result);
+    void completeFailedStatusHandler(
+        const std::string& messageId, pldm_firmware_update_commands command,
+        std::optional<uint8_t> result = std::nullopt);
 
     /** @brief Handler for the Succeeded Status of the ApplyComplete request.
      *

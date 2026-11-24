@@ -649,14 +649,9 @@ Response ComponentUpdater::transferComplete(const pldm_msg* request,
         decode_transfer_complete_req(request, payloadLength, &transferResult);
     if (rc)
     {
-        auto [messageStatus, oemMessageId, oemMessageError, oemResolution] =
-            getOemMessage(PLDM_TRANSFER_COMPLETE, PLDM_ERROR);
-        if (messageStatus)
-        {
-            updateManager->createMessageRegistryResourceErrors(
-                eid, fwDeviceIDRecord, componentIndex, oemMessageId,
-                oemMessageError, oemResolution);
-        }
+        reportCommandFailure(PLDM_TRANSFER_COMPLETE,
+                             diagnostics::FailureStage::decoding, rc,
+                             diagnostics::packetBytes(request, payloadLength));
         error(
             "Failed to decode TransferComplete request for endpoint ID '{EID}', response code '{RC}'",
             "EID", eid, "RC", rc);
@@ -672,8 +667,7 @@ Response ComponentUpdater::transferComplete(const pldm_msg* request,
         pldmRequest = std::make_unique<sdeventplus::source::Defer>(
             updateManager->event, [this](EventBase&) {
                 completeFailedStatusHandler(transferFailed,
-                                            PLDM_TRANSFER_COMPLETE,
-                                            PLDM_ERROR_INVALID_DATA);
+                                            PLDM_TRANSFER_COMPLETE);
             });
         return response;
     }
@@ -884,7 +878,7 @@ Response ComponentUpdater::verifyComplete(const pldm_msg* request,
 
 void ComponentUpdater::completeFailedStatusHandler(
     const std::string& messageId, pldm_firmware_update_commands command,
-    uint8_t result)
+    std::optional<uint8_t> result)
 {
     if (deviceUpdater != nullptr &&
         deviceUpdater->isTimeoutCancellationRequested())
@@ -892,8 +886,18 @@ void ComponentUpdater::completeFailedStatusHandler(
         return;
     }
 
-    updateManager->createMessageRegistry(eid, fwDeviceIDRecord, componentIndex,
-                                         messageId, "", command, result);
+    if (result.has_value())
+    {
+        updateManager->createMessageRegistry(
+            eid, fwDeviceIDRecord, componentIndex, messageId, "", command,
+            *result);
+    }
+    else
+    {
+        // A decode failure provides no device result to interpret.
+        updateManager->createMessageRegistry(eid, fwDeviceIDRecord,
+                                             componentIndex, messageId);
+    }
     componentUpdaterState.set(ComponentUpdaterSequence::Invalid);
     if (completeCommandsTimeoutTimer)
     {

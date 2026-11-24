@@ -800,6 +800,10 @@ TEST_F(ComponentUpdaterTest, transferComplete)
 
 TEST_F(ComponentUpdaterTest, transferCompleteDecodeFailureSchedulesDeferred)
 {
+    initializeFromParsedPackage();
+    auto& connection =
+        utils::RecordingAsioConnectionProvider::getAsioConnection();
+    connection->reset();
     componentUpdater.componentUpdaterState.set(
         ComponentUpdaterSequence::TransferComplete);
     constexpr std::array<uint8_t, sizeof(pldm_msg_hdr)> invalidReq{
@@ -809,7 +813,24 @@ TEST_F(ComponentUpdaterTest, transferCompleteDecodeFailureSchedulesDeferred)
     auto response = componentUpdater.transferComplete(requestMsg, 0);
     EXPECT_EQ(response[sizeof(pldm_msg_hdr)], PLDM_ERROR_INVALID_DATA);
     ASSERT_NE(componentUpdater.pldmRequest, nullptr);
+#ifdef OEM_NVIDIA
+    ASSERT_EQ(connection->loggingCalls.size(), 1U);
+    EXPECT_EQ(connection->loggingCalls.front().messageId,
+              "NvidiaUpdate.1.4.PLDMCommandDecodingFailed");
+#else
+    EXPECT_TRUE(connection->loggingCalls.empty());
+#endif
     runEvent();
+    // Exactly one generic component failure follows the decode diagnostic.
+    // No device result exists, so no result-specific resource error is valid.
+#ifdef OEM_NVIDIA
+    ASSERT_EQ(connection->loggingCalls.size(), 2U);
+#else
+    ASSERT_EQ(connection->loggingCalls.size(), 1U);
+#endif
+    EXPECT_EQ(connection->loggingCalls.back().messageId, transferFailed);
+    EXPECT_EQ(componentUpdater.componentUpdaterState.current,
+              ComponentUpdaterSequence::Invalid);
     runEvent();
     waitForDiscoverTask();
     waitForUpdateCompletionTask();
