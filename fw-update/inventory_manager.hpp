@@ -260,8 +260,9 @@ class InventoryManager
     exec::task<int> parseGetFWParametersResponse(
         mctp_eid_t eid, const pldm_msg* response, size_t respMsgLen,
         std::string& messageError, std::string& resolution,
-        dbus::MctpInterfaces& mctpInterfaces,
-        bool refreshFWVersionOnly = false);
+        dbus::MctpInterfaces& mctpInterfaces, bool refreshFWVersionOnly = false,
+        diagnostics::CommandDiagnostic* diagnostic = nullptr,
+        std::string_view requestBytes = {});
 
     /** @brief Initiate Get Active Firmware Version
      *
@@ -448,7 +449,8 @@ class InventoryManager
     exec::task<int> getFirmwareParameters(
         mctp_eid_t eid, std::string& messageError, std::string& resolution,
         dbus::MctpInterfaces& mctpInterfaces, bool refreshFWVersionOnly = false,
-        bool logCritical = false);
+        bool logCritical = false,
+        diagnostics::CommandDiagnostic* diagnostic = nullptr);
 
     /** @brief Handler for GetDownstreamFirmwareParameters command response
      *

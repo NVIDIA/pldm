@@ -536,3 +536,27 @@ TEST_F(InventoryManagerTest, identifierDiagnosticsUseDeviceNameCallback)
         EXPECT_EQ(diagnostic.messageFacts().device, expected);
     }
 }
+
+TEST_F(InventoryManagerTest, firmwareParameterDiagnosticsUseDeviceNameCallback)
+{
+    inventoryManager.setDeviceNameCallback([](mctp_eid_t eid) {
+        if (eid == 9)
+        {
+            return std::string{"ERoT_BMC_0"};
+        }
+        return "eid:" + std::to_string(eid);
+    });
+    std::array<uint8_t, sizeof(pldm_msg_hdr) + 1> response{};
+    response.back() = PLDM_ERROR;
+    const auto* message = reinterpret_cast<const pldm_msg*>(response.data());
+    dbus::MctpInterfaces interfaces;
+    for (const pldm::eid eid : {9, 10})
+    {
+        const std::string expected = eid == 9 ? "ERoT_BMC_0" : "eid:10";
+        diagnostics::CommandDiagnostic diagnostic;
+        stdexec::sync_wait(inventoryManager.parseGetFWParametersResponse(
+            eid, message, 1, messageError, resolution, interfaces, false,
+            &diagnostic));
+        EXPECT_EQ(diagnostic.messageFacts().device, expected);
+    }
+}

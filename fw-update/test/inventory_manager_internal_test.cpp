@@ -48,6 +48,7 @@
 #include <xyz/openbmc_project/Logging/Entry/server.hpp>
 
 #include <array>
+#include <cerrno>
 #include <chrono>
 #include <coroutine>
 #include <thread>
@@ -1135,6 +1136,98 @@ TEST_F(InventoryManagerInternalTest,
 #ifdef OEM_NVIDIA
 namespace
 {
+class UnreachableInventoryTransport : public PldmTransport
+{
+  public:
+    UnreachableInventoryTransport() : PldmTransport(NoInit{}) {}
+
+    pldm_requester_rc_t sendMsg(pldm_tid_t, const void*, size_t) override
+    {
+        errno = EHOSTUNREACH;
+        return static_cast<pldm_requester_rc_t>(-1);
+    }
+};
+} // namespace
+
+TEST_F(InventoryManagerInternalTest,
+       refreshSendFailureReportsOneTransportCauseWithSelectedSeverity)
+{
+    constexpr mctp_eid_t eid = 13;
+    AsyncDbusObjectServer loggingService("xyz.openbmc_project.Logging");
+    auto statusIface = loggingService.server->add_interface(
+        "/com/nvidia/state/device_status/13", "com.nvidia.State.DeviceState");
+    statusIface->register_property(
+        "DeviceStatus", makeStatusMap(DeviceState::DeviceHealth::Healthy, {}));
+    statusIface->initialize();
+    std::this_thread::sleep_for(milliseconds(50));
+    UnreachableInventoryTransport transport;
+    requester::Handler<requester::Request> handler(
+        &transport, event, instanceIdDb, false, seconds(1), 0, milliseconds(1));
+    InventoryManager manager(nullptr, handler, instanceIdDb, nullptr, nullptr,
+                             nullptr, descriptorMap, downstreamDescriptorMap,
+                             componentInfoMap, downstreamComponentInfoMap);
+    manager.setDeviceNameCallback([](mctp_eid_t) { return "Device13"; });
+    auto& connection =
+        utils::RecordingAsioConnectionProvider::getAsioConnection();
+    dbus::MctpInterfaces interfaces;
+    for (const auto& [isTarget, validation] :
+         {std::pair{false, false}, std::pair{true, false},
+          std::pair{false, true}})
+    {
+        SCOPED_TRACE(isTarget);
+        SCOPED_TRACE(validation);
+        connection->reset();
+        auto result = stdexec::sync_wait(manager.refreshSingleEndpoint(
+            eid, interfaces, isTarget, validation));
+        ASSERT_TRUE(result.has_value());
+        EXPECT_EQ(std::get<0>(*result), PLDM_REQUESTER_MCTP_TRANSPORT_ERROR);
+        ASSERT_EQ(connection->loggingCalls.size(), 1U);
+        const auto& call = connection->loggingCalls.front();
+        EXPECT_EQ(call.additionalData.at("REDFISH_MESSAGE_ID"),
+                  "NvidiaResourceEvent.1.0.DeviceDriverErrorsDetected");
+        EXPECT_NE(call.additionalData.at("REDFISH_MESSAGE_ARGS")
+                      .find("QueryDeviceIdentifiers"),
+                  std::string::npos);
+        EXPECT_EQ(call.severity, levelString(isTarget || validation
+                                                 ? LogLevel::Critical
+                                                 : LogLevel::Informational));
+        EXPECT_FALSE(handler.hasTransportError(eid));
+        EXPECT_FALSE(descriptorMap.contains(eid));
+
+        // The second inventory command uses the same reporting boundary.
+        connection->reset();
+        diagnostics::CommandDiagnostic diagnostic;
+        std::string error;
+        std::string resolution;
+        auto parameters = stdexec::sync_wait(manager.getFirmwareParameters(
+            eid, error, resolution, interfaces, true, validation, &diagnostic));
+        ASSERT_TRUE(parameters.has_value());
+        EXPECT_EQ(std::get<0>(*parameters),
+                  PLDM_REQUESTER_MCTP_TRANSPORT_ERROR);
+        EXPECT_TRUE(connection->loggingCalls.empty());
+        EXPECT_FALSE(manager.reportRefreshCommandFailure(
+            eid, std::get<0>(*parameters), diagnostic, error, resolution,
+            interfaces, !isTarget && !validation));
+        ASSERT_EQ(connection->loggingCalls.size(), 1U);
+        EXPECT_EQ(connection->loggingCalls.front().additionalData.at(
+                      "REDFISH_MESSAGE_ID"),
+                  "NvidiaResourceEvent.1.0.DeviceDriverErrorsDetected");
+        EXPECT_NE(connection->loggingCalls.front()
+                      .additionalData.at("REDFISH_MESSAGE_ARGS")
+                      .find("GetFirmwareParameters"),
+                  std::string::npos);
+        EXPECT_EQ(connection->loggingCalls.front().severity,
+                  levelString(isTarget || validation
+                                  ? LogLevel::Critical
+                                  : LogLevel::Informational));
+        EXPECT_FALSE(handler.hasTransportError(eid));
+    }
+}
+#endif
+
+#ifdef OEM_NVIDIA
+namespace
+{
 void checkRefreshFailureReporting(InventoryManager& manager,
                                   pldm_firmware_update_commands command)
 {
@@ -1237,4 +1330,12 @@ TEST_F(InventoryManagerInternalTest, queryIdentifiersSelectsOneFailureReport)
     checkRefreshFailureReporting(manager, PLDM_QUERY_DEVICE_IDENTIFIERS);
 }
 
+TEST_F(InventoryManagerInternalTest, firmwareParametersSelectsOneFailureReport)
+{
+    InventoryManager manager(nullptr, reqHandler, instanceIdDb, nullptr,
+                             nullptr, nullptr, descriptorMap,
+                             downstreamDescriptorMap, componentInfoMap,
+                             downstreamComponentInfoMap);
+    checkRefreshFailureReporting(manager, PLDM_GET_FIRMWARE_PARAMETERS);
+}
 #endif

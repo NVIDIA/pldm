@@ -615,7 +615,7 @@ exec::task<int> InventoryManager::parseQueryDeviceIdentifiersResponse(
 exec::task<int> InventoryManager::getFirmwareParameters(
     mctp_eid_t eid, std::string& messageError, std::string& resolution,
     dbus::MctpInterfaces& mctpInterfaces, bool refreshFWVersionOnly,
-    bool logCritical)
+    bool logCritical, diagnostics::CommandDiagnostic* diagnostic)
 {
     auto instanceIdResult = instanceIdDb.next(eid);
     if (!instanceIdResult)
@@ -630,6 +630,8 @@ exec::task<int> InventoryManager::getFirmwareParameters(
         instanceId, PLDM_GET_FIRMWARE_PARAMETERS_REQ_BYTES, request);
     if (rc)
     {
+        recordCommandFailure(eid, diagnostic, PLDM_GET_FIRMWARE_PARAMETERS,
+                             diagnostics::FailureStage::encoding, rc);
         instanceIdDb.free(eid, instanceId);
         error(
             "Failed to encode get firmware parameters req for endpoint ID {EID}, response code {RC}",
@@ -640,6 +642,9 @@ exec::task<int> InventoryManager::getFirmwareParameters(
     const pldm_msg* responseMsg = NULL;
     size_t responseLen = 0;
 
+    // The requester takes ownership of requestMsg; capture before it is moved.
+    const auto requestBytes =
+        diagnostic ? diagnostics::packetBytes(requestMsg) : std::string{};
     rc = co_await sendRecvPldmMsgOverMctp(handler, eid, requestMsg,
                                           &responseMsg, &responseLen);
 
@@ -650,21 +655,33 @@ exec::task<int> InventoryManager::getFirmwareParameters(
             "EID", eid, "RC", rc);
         if (rc == PLDM_ERROR_NOT_READY)
         {
+            recordCommandFailure(eid, diagnostic, PLDM_GET_FIRMWARE_PARAMETERS,
+                                 diagnostics::FailureStage::timeout, rc);
             messageError =
                 "The device did not respond to the firmware information request, and the communication timed out.";
             resolution = "Reset the baseboard and retry the operation.";
         }
         else if (rc == PLDM_REQUESTER_MCTP_TRANSPORT_ERROR)
         {
-            handleTransportError(handler, eid, "GetFirmwareParameters",
-                                 PLDM_FWUP, logCritical);
+            // Refresh reporting chooses health versus transport and severity.
+            // Background discovery has no diagnostic collector.
+            if (diagnostic)
+            {
+                *diagnostic = {};
+                diagnostic->command = "GetFirmwareParameters";
+            }
+            else
+            {
+                handleTransportError(handler, eid, "GetFirmwareParameters",
+                                     PLDM_FWUP, logCritical);
+            }
         }
         co_return rc;
     }
 
     rc = co_await parseGetFWParametersResponse(
         eid, responseMsg, responseLen, messageError, resolution, mctpInterfaces,
-        refreshFWVersionOnly);
+        refreshFWVersionOnly, diagnostic, requestBytes);
 
     if (rc)
     {
@@ -678,7 +695,8 @@ exec::task<int> InventoryManager::getFirmwareParameters(
 exec::task<int> InventoryManager::parseGetFWParametersResponse(
     mctp_eid_t eid, const pldm_msg* response, size_t respMsgLen,
     std::string& messageError, std::string& resolution,
-    dbus::MctpInterfaces& mctpInterfaces, bool refreshFWVersionOnly)
+    dbus::MctpInterfaces& mctpInterfaces, bool refreshFWVersionOnly,
+    diagnostics::CommandDiagnostic* diagnostic, std::string_view requestBytes)
 {
     pldm_get_firmware_parameters_resp fwParams{};
     variable_field activeCompImageSetVerStr{};
@@ -690,6 +708,9 @@ exec::task<int> InventoryManager::parseGetFWParametersResponse(
         &pendingCompImageSetVerStr, &compParamTable);
     if (rc)
     {
+        recordCommandFailure(eid, diagnostic, PLDM_GET_FIRMWARE_PARAMETERS,
+                             diagnostics::FailureStage::decoding, rc,
+                             diagnostics::packetBytes(response, respMsgLen));
         error(
             "Failed to decode get firmware parameters response for endpoint ID {EID}, response code {RC}",
             "EID", eid, "RC", rc);
@@ -702,6 +723,9 @@ exec::task<int> InventoryManager::parseGetFWParametersResponse(
 
     if (fwParams.completion_code)
     {
+        recordCommandFailure(eid, diagnostic, PLDM_GET_FIRMWARE_PARAMETERS,
+                             diagnostics::FailureStage::completion,
+                             fwParams.completion_code, requestBytes);
         auto fw_param_cc = fwParams.completion_code;
         error(
             "Failed to get firmware parameters response for endpoint ID {EID}, completion code {CC}",
@@ -729,6 +753,10 @@ exec::task<int> InventoryManager::parseGetFWParametersResponse(
             &pendingCompVerStr);
         if (rc)
         {
+            recordCommandFailure(
+                eid, diagnostic, PLDM_GET_FIRMWARE_PARAMETERS,
+                diagnostics::FailureStage::decoding, rc,
+                diagnostics::packetBytes(response, respMsgLen));
             error(
                 "Failed to decode component parameter table entry for endpoint ID {EID}, response code {RC}",
                 "EID", eid, "RC", rc);
@@ -1539,15 +1567,14 @@ exec::task<int> InventoryManager::refreshSingleEndpoint(
     }
 
     rc = co_await getFirmwareParameters(eid, messageError, discoveryResolution,
-                                        mctpInterfaces, true, logCritical);
+                                        mctpInterfaces, true, logCritical,
+                                        &commandDiagnostic);
     if (rc != PLDM_SUCCESS)
     {
-        if (rc == PLDM_ERROR_INVALID_DATA ||
-            !logDeviceStatusErrors(eid, forceInformational, "FWUpdate"))
+        if (reportRefreshCommandFailure(eid, rc, commandDiagnostic,
+                                        messageError, resolution,
+                                        mctpInterfaces, forceInformational))
         {
-            logDiscoveryFailedMessage(eid, messageError, resolution,
-                                      mctpInterfaces, "FWUpdate",
-                                      forceInformational);
             if (isTarget)
             {
                 error(
