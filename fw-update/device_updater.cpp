@@ -165,6 +165,24 @@ uint8_t DeviceUpdater::getProgress() const
     return static_cast<uint8_t>((completed * 100) / total);
 }
 
+void DeviceUpdater::reportCommandFailure(pldm_firmware_update_commands command,
+                                         diagnostics::FailureStage failure,
+                                         int code, std::string_view bytes)
+{
+    const auto& components = std::get<ApplicableComponents>(fwDeviceIDRecord);
+    for (size_t index = 0; index < components.size(); ++index)
+    {
+        if ((command == PLDM_ACTIVATE_FIRMWARE || command == PLDM_GET_STATUS) &&
+            isComponentFailed(index))
+        {
+            continue;
+        }
+        updateManager->reportCommandFailure(eid, fwDeviceIDRecord, index,
+                                            command, failure, code, bytes);
+        break;
+    }
+}
+
 exec::task<int> DeviceUpdater::sendRequestUpdate(uint8_t retryCount)
 {
     auto instanceIdResult = updateManager->instanceIdDb.next(eid);
@@ -204,6 +222,8 @@ exec::task<int> DeviceUpdater::sendRequestUpdate(uint8_t retryCount)
         sizeof(struct pldm_request_update_req) + compImgSetVerStrInfo.length);
     if (rc)
     {
+        reportCommandFailure(PLDM_REQUEST_UPDATE,
+                             diagnostics::FailureStage::encoding, rc);
         updateManager->instanceIdDb.free(eid, instanceId);
         error("encode_request_update_req failed, EID={EID}, RC={RC}", "EID",
               eid, "RC", rc);
@@ -213,6 +233,10 @@ exec::task<int> DeviceUpdater::sendRequestUpdate(uint8_t retryCount)
 
     printBuffer(pldm::utils::Tx, request,
                 ("Send RequestUpdate for EID=" + std::to_string(eid)));
+    // RequestUpdate is a BMC request. The transport takes ownership of it,
+    // so retain the bytes in case the completion code is INVALID_DATA or
+    // INVALID_LENGTH and diagnosticRequestBytes must be populated.
+    const Request requestBytes(request);
     rc = co_await sendRecvPldmMsgOverMctp(updateManager->handler, eid, request,
                                           &response, &respMsgLen);
     if (rc)
@@ -230,6 +254,9 @@ exec::task<int> DeviceUpdater::sendRequestUpdate(uint8_t retryCount)
             bool logged = queryDeviceStatusAndLog(eid);
             if (!logged && rc == PLDM_ERROR_NOT_READY)
             {
+                reportCommandFailure(PLDM_REQUEST_UPDATE,
+                                     diagnostics::FailureStage::timeout, rc);
+#ifndef OEM_NVIDIA
                 for (size_t compIndex = 0;
                      compIndex < applicableComponents.size(); compIndex++)
                 {
@@ -243,13 +270,14 @@ exec::task<int> DeviceUpdater::sendRequestUpdate(uint8_t retryCount)
                             oemMessageError, oemResolution);
                     }
                 }
+#endif
             }
         }
         deviceUpdaterState.set(DeviceUpdaterSequence::Invalid);
         co_return rc;
     }
     rc = co_await processRequestUpdateResponse(eid, response, respMsgLen,
-                                               retryCount);
+                                               retryCount, requestBytes);
     if (rc == PLDM_ERROR_INVALID_DATA && retryCount < maxDecodeFailureRetries)
     {
         warning(
@@ -267,7 +295,7 @@ exec::task<int> DeviceUpdater::sendRequestUpdate(uint8_t retryCount)
 
 exec::task<int> DeviceUpdater::processRequestUpdateResponse(
     mctp_eid_t eid, const pldm_msg* response, size_t respMsgLen,
-    uint8_t retryCount)
+    uint8_t retryCount, std::span<const uint8_t> requestBytes)
 {
     printBuffer(pldm::utils::Rx, response, respMsgLen,
                 ("Received requestUpdate Response from EID=" +
@@ -283,6 +311,10 @@ exec::task<int> DeviceUpdater::processRequestUpdateResponse(
     {
         if (retryCount >= maxDecodeFailureRetries)
         {
+            reportCommandFailure(
+                PLDM_REQUEST_UPDATE, diagnostics::FailureStage::decoding, rc,
+                diagnostics::packetBytes(response, respMsgLen));
+#ifndef OEM_NVIDIA
             const auto& applicableComponents =
                 std::get<ApplicableComponents>(fwDeviceIDRecord);
             for (size_t compIndex = 0; compIndex < applicableComponents.size();
@@ -298,6 +330,7 @@ exec::task<int> DeviceUpdater::processRequestUpdateResponse(
                         oemMessageError, oemResolution);
                 }
             }
+#endif
             error(
                 "Failed to decode request update response for endpoint ID '{EID}', "
                 "response code '{RC}'",
@@ -309,6 +342,19 @@ exec::task<int> DeviceUpdater::processRequestUpdateResponse(
     }
     if (completionCode)
     {
+        if (completionCode == PLDM_ERROR_INVALID_DATA ||
+            completionCode == PLDM_ERROR_INVALID_LENGTH)
+        {
+            diagnosticRequestBytes = diagnostics::packetBytes(requestBytes);
+        }
+        else
+        {
+            diagnosticRequestBytes.clear();
+        }
+        reportCommandFailure(PLDM_REQUEST_UPDATE,
+                             diagnostics::FailureStage::completion,
+                             completionCode, diagnosticRequestBytes);
+#ifndef OEM_NVIDIA
         const auto& applicableComponents =
             std::get<ApplicableComponents>(fwDeviceIDRecord);
         for (size_t compIndex = 0; compIndex < applicableComponents.size();
@@ -318,6 +364,7 @@ exec::task<int> DeviceUpdater::processRequestUpdateResponse(
                 eid, fwDeviceIDRecord, compIndex, transferFailed, "",
                 PLDM_REQUEST_UPDATE, completionCode);
         }
+#endif
         error("Failure in request update response for endpoint ID '{EID}', "
               "completion code '{CC}'",
               "EID", eid, "CC", completionCode);

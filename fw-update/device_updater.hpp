@@ -16,6 +16,7 @@
  */
 #pragma once
 
+#include "command_diagnostics.hpp"
 #include "common/types.hpp"
 #include "component_updater.hpp"
 #include "fw_update_utility.hpp"
@@ -419,6 +420,10 @@ class DeviceUpdater
     void handleUpdateTimeout();
 
   private:
+    void reportCommandFailure(pldm_firmware_update_commands command,
+                              diagnostics::FailureStage failure, int code,
+                              std::string_view bytes = {});
+
     /** @brief Component activation method modifications from ApplyComplete
      * responses */
     bitfield16_t componentActivationModifications{0};
@@ -483,7 +488,7 @@ class DeviceUpdater
      */
     exec::task<int> processRequestUpdateResponse(
         mctp_eid_t eid, const pldm_msg* response, size_t respMsgLen,
-        uint8_t retryCount);
+        uint8_t retryCount, std::span<const uint8_t> requestBytes = {});
 
     /** @brief Send PassComponentTable command request
      *

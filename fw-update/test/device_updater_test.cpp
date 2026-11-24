@@ -1235,3 +1235,118 @@ TEST_F(DeviceUpdaterTest, duplicateComponentCompletionIsIgnored)
     EXPECT_EQ(deviceUpdater.componentIndex, 0u);
     EXPECT_TRUE(deviceUpdater.componentUpdaterMap.empty());
 }
+
+#ifdef OEM_NVIDIA
+namespace
+{
+// No D-Bus update object: record legacy calls independently of parser state.
+class DeviceDiagnosticManager : public UpdateManagerBase
+{
+  public:
+    using UpdateManagerBase::UpdateManagerBase;
+    size_t legacyCalls = 0;
+    size_t completions = 0;
+    bool completionStatus = true;
+    std::string getDeviceName(mctp_eid_t) const override
+    {
+        return "NvBMC";
+    }
+    void markComponentUpdateCompleted() override {}
+    software::Activation::Activations activatePackage() override
+    {
+        return software::Activation::Activations::Ready;
+    }
+    void resetActivationState() override {}
+    void updateDeviceCompletion(mctp_eid_t, bool success,
+                                std::vector<std::string> = {}) override
+    {
+        ++completions;
+        completionStatus = success;
+    }
+    void createMessageRegistry(
+        mctp_eid_t, const FirmwareDeviceIDRecord&, size_t, const std::string&,
+        const std::string& = {},
+        pldm_firmware_update_commands =
+            static_cast<pldm_firmware_update_commands>(0),
+        uint8_t = 0) override
+    {
+        ++legacyCalls;
+    }
+    void createMessageRegistryResourceErrors(
+        mctp_eid_t, const FirmwareDeviceIDRecord&, size_t, const std::string&,
+        const std::string&, const std::string&, bool = false) override
+    {
+        ++legacyCalls;
+    }
+};
+} // namespace
+
+TEST_F(DeviceUpdaterTest, requestUpdateFailureReportsOnceForMultipleComponents)
+{
+    DeviceDiagnosticManager manager(event, reqHandler, instanceIdDb, true);
+    auto record = fwDeviceIDRecord;
+    std::get<ApplicableComponents>(record) = {0, 1};
+    DeviceUpdater updater(eid, packageBytes.data(), packageBytes.size(), record,
+                          compImageInfos, compInfo, compIdNameInfo, 512,
+                          &manager);
+    auto& connection =
+        utils::RecordingAsioConnectionProvider::getAsioConnection();
+    const std::vector<std::pair<uint8_t, std::string>> cases{
+        {PLDM_FWUP_UNABLE_TO_INITIATE_UPDATE,
+         "FirmwareDeviceUnableToEnterUpdateMode"},
+        {PLDM_FWUP_INVALID_STATE_FOR_COMMAND, "PLDMCommandFailed"},
+        {PLDM_FWUP_ALREADY_IN_UPDATE_MODE, "FirmwareDeviceAlreadyInUpdateMode"},
+        {PLDM_FWUP_RETRY_REQUEST_UPDATE, "FirmwareUpdateRetryRequested"},
+        {PLDM_ERROR_INVALID_DATA, "PLDMCommandInputInvalid"},
+        {PLDM_ERROR_INVALID_LENGTH, "PLDMCommandInputInvalid"},
+        {PLDM_ERROR_NOT_READY, "PLDMDeviceNotReady"},
+        {PLDM_ERROR, "PLDMCommandFailed"},
+        {0xFE, "PLDMCommandFailed"}};
+    for (const auto& [code, suffix] : cases)
+    {
+        SCOPED_TRACE(suffix);
+        connection->reset();
+        std::array<uint8_t, sizeof(pldm_msg_hdr) + 4> response{};
+        response[sizeof(pldm_msg_hdr)] = code;
+        auto result = stdexec::sync_wait(updater.processRequestUpdateResponse(
+            eid, reinterpret_cast<const pldm_msg*>(response.data()), 4, 0));
+        ASSERT_TRUE(result.has_value());
+        EXPECT_EQ(std::get<0>(*result), PLDM_ERROR);
+        ASSERT_EQ(connection->loggingCalls.size(), 1U);
+        EXPECT_EQ(connection->loggingCalls.front().messageId,
+                  "NvidiaUpdate.1.4." + suffix);
+        EXPECT_NE(connection->loggingCalls.front()
+                      .additionalData.at("REDFISH_MESSAGE_ARGS")
+                      .find("NvBMC"),
+                  std::string::npos);
+        EXPECT_EQ(manager.legacyCalls, 0U);
+        EXPECT_FALSE(manager.completionStatus);
+    }
+    connection->reset();
+    // Decode retries emit nothing until the final attempt.
+    const std::array<uint8_t, sizeof(pldm_msg_hdr)> malformed{};
+    for (uint8_t retry = 0; retry <= maxDecodeFailureRetries; ++retry)
+    {
+        auto result = stdexec::sync_wait(updater.processRequestUpdateResponse(
+            eid, reinterpret_cast<const pldm_msg*>(malformed.data()), 0,
+            retry));
+        ASSERT_TRUE(result.has_value());
+        EXPECT_EQ(std::get<0>(*result), PLDM_ERROR_INVALID_DATA);
+        EXPECT_EQ(connection->loggingCalls.size(),
+                  retry == maxDecodeFailureRetries ? 1U : 0U);
+    }
+    ASSERT_EQ(connection->loggingCalls.size(), 1U);
+    EXPECT_EQ(connection->loggingCalls.front().messageId,
+              "NvidiaUpdate.1.4.PLDMCommandDecodingFailed");
+    EXPECT_EQ(manager.legacyCalls, 0U);
+    connection->reset();
+    updater.reportCommandFailure(PLDM_REQUEST_UPDATE,
+                                 diagnostics::FailureStage::timeout,
+                                 PLDM_ERROR_NOT_READY);
+    ASSERT_EQ(connection->loggingCalls.size(), 1U);
+    EXPECT_EQ(connection->loggingCalls.front().messageId,
+              "NvidiaUpdate.1.4.PLDMCommandResponseTimedOut");
+    connection->reset();
+}
+
+#endif
