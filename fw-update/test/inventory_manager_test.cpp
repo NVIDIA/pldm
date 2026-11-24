@@ -460,3 +460,79 @@ TEST_F(InventoryManagerTest, MultipleIdSameTypeInvalidIdentifiers)
     EXPECT_EQ(outDescriptorMap.size(), descriptorMap2.size());
     EXPECT_NE(outDescriptorMap, descriptorMap2);
 }
+
+TEST_F(InventoryManagerTest, identifierDiagnosticsFallBackWithoutNameCallback)
+{
+    std::array<uint8_t, sizeof(pldm_msg_hdr) + 1> response{};
+    response.back() = PLDM_ERROR;
+    const auto* message = reinterpret_cast<const pldm_msg*>(response.data());
+    for (const pldm::eid eid : {0, 9, 255})
+    {
+        SCOPED_TRACE(static_cast<unsigned>(eid));
+        diagnostics::CommandDiagnostic diagnostic;
+        auto result = stdexec::sync_wait(
+            inventoryManager.parseQueryDeviceIdentifiersResponse(
+                eid, message, 1, messageError, resolution, &diagnostic));
+        ASSERT_TRUE(result.has_value());
+        EXPECT_EQ(std::get<0>(*result), PLDM_ERROR_INVALID_DATA);
+        EXPECT_EQ(diagnostic.messageFacts().device,
+                  "eid:" + std::to_string(eid));
+    }
+
+    // The setter can also explicitly clear a previously installed callback.
+    inventoryManager.setDeviceNameCallback([](mctp_eid_t) {
+        return std::string{"ERoT_BMC_0"};
+    });
+    inventoryManager.setDeviceNameCallback({});
+    diagnostics::CommandDiagnostic diagnostic;
+    auto result =
+        stdexec::sync_wait(inventoryManager.parseQueryDeviceIdentifiersResponse(
+            9, message, 1, messageError, resolution, &diagnostic));
+    ASSERT_TRUE(result.has_value());
+    EXPECT_EQ(std::get<0>(*result), PLDM_ERROR_INVALID_DATA);
+    EXPECT_EQ(diagnostic.messageFacts().device, "eid:9");
+}
+
+TEST_F(InventoryManagerTest,
+       identifierDiagnosticsPreserveInstalledCallbackResult)
+{
+    size_t calls = 0;
+    inventoryManager.setDeviceNameCallback([&calls](mctp_eid_t eid) {
+        EXPECT_EQ(eid, 9);
+        ++calls;
+        return std::string{};
+    });
+    std::array<uint8_t, sizeof(pldm_msg_hdr) + 1> response{};
+    response.back() = PLDM_ERROR;
+    const auto* message = reinterpret_cast<const pldm_msg*>(response.data());
+    diagnostics::CommandDiagnostic diagnostic;
+    auto result =
+        stdexec::sync_wait(inventoryManager.parseQueryDeviceIdentifiersResponse(
+            9, message, 1, messageError, resolution, &diagnostic));
+    ASSERT_TRUE(result.has_value());
+    EXPECT_EQ(std::get<0>(*result), PLDM_ERROR_INVALID_DATA);
+    EXPECT_EQ(calls, 1U);
+    EXPECT_TRUE(diagnostic.messageFacts().device.empty());
+}
+
+TEST_F(InventoryManagerTest, identifierDiagnosticsUseDeviceNameCallback)
+{
+    inventoryManager.setDeviceNameCallback([](mctp_eid_t eid) {
+        if (eid == 9)
+        {
+            return std::string{"ERoT_BMC_0"};
+        }
+        return "eid:" + std::to_string(eid);
+    });
+    std::array<uint8_t, sizeof(pldm_msg_hdr) + 1> response{};
+    response.back() = PLDM_ERROR;
+    const auto* message = reinterpret_cast<const pldm_msg*>(response.data());
+    for (const pldm::eid eid : {9, 10})
+    {
+        const std::string expected = eid == 9 ? "ERoT_BMC_0" : "eid:10";
+        diagnostics::CommandDiagnostic diagnostic;
+        stdexec::sync_wait(inventoryManager.parseQueryDeviceIdentifiersResponse(
+            eid, message, 1, messageError, resolution, &diagnostic));
+        EXPECT_EQ(diagnostic.messageFacts().device, expected);
+    }
+}

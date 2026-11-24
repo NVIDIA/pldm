@@ -8,6 +8,7 @@
 #include "request.hpp"
 
 #include <libpldm/base.h>
+#include <libpldm/firmware_update.h>
 #include <sys/socket.h>
 
 #include <phosphor-logging/lg2.hpp>
@@ -262,6 +263,26 @@ class Handler
         auto timer = std::make_unique<sdbusplus::Timer>(
             event.get(), std::bind(&Handler::instanceIdExpiryCallBack, this,
                                    requestMsg->key));
+
+        // Inventory refresh selects the specific cause and its severity. Keep
+        // synchronous send failures alongside async errors until that caller
+        // reports them, rather than emitting here and later reporting a
+        // timeout.
+        if (requestMsg->key.type == PLDM_FWUP &&
+            (requestMsg->key.command == PLDM_QUERY_DEVICE_IDENTIFIERS ||
+             requestMsg->key.command == PLDM_GET_FIRMWARE_PARAMETERS))
+        {
+            request->setTransportErrorHandler(
+                [this, key = requestMsg->key](int errorCode) {
+                    TransportErrorInfo errorInfo{};
+                    errorInfo.errorCode = errorCode;
+                    errorInfo.binding = MCTP_BINDING_UNKNOWN;
+                    errorInfo.direction = MCTP_DIR_TX;
+                    errorInfo.destEid = key.eid;
+                    errorInfo.pldmType = key.type;
+                    transportErrors[key.eid] = std::move(errorInfo);
+                });
+        }
 
         auto rc = request->start();
         if (rc)

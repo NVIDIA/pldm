@@ -371,9 +371,24 @@ void InventoryManager::removeFDs(const MctpInfos& mctpInfos)
     }
 }
 
+void InventoryManager::recordCommandFailure(
+    mctp_eid_t eid, diagnostics::CommandDiagnostic* diagnostic,
+    pldm_firmware_update_commands command, diagnostics::FailureStage failure,
+    int code, std::string_view bytes) const
+{
+    if (!diagnostic)
+    {
+        return;
+    }
+    const std::string name = deviceNameCallback ? deviceNameCallback(eid)
+                                                : "eid:" + std::to_string(eid);
+    *diagnostic =
+        diagnostics::commandFailure(command, failure, name, code, bytes);
+}
+
 exec::task<int> InventoryManager::queryDeviceIdentifiers(
     mctp_eid_t eid, std::string& messageError, std::string& resolution,
-    bool logCritical)
+    bool logCritical, diagnostics::CommandDiagnostic* diagnostic)
 {
     auto instanceIdResult = instanceIdDb.next(eid);
     if (!instanceIdResult)
@@ -388,6 +403,8 @@ exec::task<int> InventoryManager::queryDeviceIdentifiers(
         instanceId, PLDM_QUERY_DEVICE_IDENTIFIERS_REQ_BYTES, request);
     if (rc)
     {
+        recordCommandFailure(eid, diagnostic, PLDM_QUERY_DEVICE_IDENTIFIERS,
+                             diagnostics::FailureStage::encoding, rc);
         instanceIdDb.free(eid, instanceId);
         error("encode_query_device_identifiers_req failed, EID={EID}, RC={RC}",
               "EID", eid, "RC", rc);
@@ -397,6 +414,9 @@ exec::task<int> InventoryManager::queryDeviceIdentifiers(
     const pldm_msg* responseMsg = NULL;
     size_t responseLen = 0;
 
+    // The requester takes ownership of requestMsg; capture before it is moved.
+    const auto requestBytes =
+        diagnostic ? diagnostics::packetBytes(requestMsg) : std::string{};
     rc = co_await sendRecvPldmMsgOverMctp(handler, eid, requestMsg,
                                           &responseMsg, &responseLen);
 
@@ -407,20 +427,33 @@ exec::task<int> InventoryManager::queryDeviceIdentifiers(
             "EID", eid, "RC", rc);
         if (rc == PLDM_ERROR_NOT_READY)
         {
+            recordCommandFailure(eid, diagnostic, PLDM_QUERY_DEVICE_IDENTIFIERS,
+                                 diagnostics::FailureStage::timeout, rc);
             messageError =
                 "The device did not respond to the device identifiers request, and the communication timed out.";
             resolution = "Reset the baseboard and retry the operation.";
         }
         else if (rc == PLDM_REQUESTER_MCTP_TRANSPORT_ERROR)
         {
-            handleTransportError(handler, eid, "QueryDeviceIdentifiers",
-                                 PLDM_FWUP, logCritical);
+            // Refresh reporting chooses health versus transport and severity.
+            // Background discovery has no diagnostic collector.
+            if (diagnostic)
+            {
+                *diagnostic = {};
+                diagnostic->command = "QueryDeviceIdentifiers";
+            }
+            else
+            {
+                handleTransportError(handler, eid, "QueryDeviceIdentifiers",
+                                     PLDM_FWUP, logCritical);
+            }
         }
         co_return rc;
     }
 
     rc = co_await parseQueryDeviceIdentifiersResponse(
-        eid, responseMsg, responseLen, messageError, resolution);
+        eid, responseMsg, responseLen, messageError, resolution, diagnostic,
+        requestBytes);
     if (rc)
     {
         error(
@@ -435,7 +468,8 @@ exec::task<int> InventoryManager::queryDeviceIdentifiers(
 
 exec::task<int> InventoryManager::parseQueryDeviceIdentifiersResponse(
     mctp_eid_t eid, const pldm_msg* response, size_t respMsgLen,
-    std::string& messageError, std::string& resolution)
+    std::string& messageError, std::string& resolution,
+    diagnostics::CommandDiagnostic* diagnostic, std::string_view requestBytes)
 {
     uint8_t completionCode = PLDM_SUCCESS;
     uint32_t deviceIdentifiersLen = 0;
@@ -447,6 +481,9 @@ exec::task<int> InventoryManager::parseQueryDeviceIdentifiersResponse(
         &descriptorCount, &descriptorPtr);
     if (rc)
     {
+        recordCommandFailure(eid, diagnostic, PLDM_QUERY_DEVICE_IDENTIFIERS,
+                             diagnostics::FailureStage::decoding, rc,
+                             diagnostics::packetBytes(response, respMsgLen));
         error(
             "Failed to decode query device identifiers response for endpoint ID {EID} and descriptor count {DESCRIPTOR_COUNT}, response code {RC}",
             "EID", eid, "DESCRIPTOR_COUNT", descriptorCount, "RC", rc);
@@ -459,6 +496,9 @@ exec::task<int> InventoryManager::parseQueryDeviceIdentifiersResponse(
 
     if (completionCode)
     {
+        recordCommandFailure(eid, diagnostic, PLDM_QUERY_DEVICE_IDENTIFIERS,
+                             diagnostics::FailureStage::completion,
+                             completionCode, requestBytes);
         error(
             "Failed to query device identifiers response for endpoint ID {EID}, completion code {CC}",
             "EID", eid, "CC", completionCode);
@@ -481,6 +521,10 @@ exec::task<int> InventoryManager::parseQueryDeviceIdentifiersResponse(
             &descriptorData);
         if (rc)
         {
+            recordCommandFailure(
+                eid, diagnostic, PLDM_QUERY_DEVICE_IDENTIFIERS,
+                diagnostics::FailureStage::decoding, rc,
+                diagnostics::packetBytes(response, respMsgLen));
             error(
                 "Failed to decode descriptor type {TYPE}, length {LENGTH} and value for endpoint ID {EID}, response code {RC}",
                 "TYPE", descriptorType, "LENGTH", deviceIdentifiersLen, "EID",
@@ -519,6 +563,10 @@ exec::task<int> InventoryManager::parseQueryDeviceIdentifiersResponse(
                 &vendorDefinedDescriptorData);
             if (rc)
             {
+                recordCommandFailure(
+                    eid, diagnostic, PLDM_QUERY_DEVICE_IDENTIFIERS,
+                    diagnostics::FailureStage::decoding, rc,
+                    diagnostics::packetBytes(response, respMsgLen));
                 error(
                     "Failed to decode vendor-defined descriptor value for endpoint ID {EID}, response code {RC}",
                     "EID", eid, "RC", rc);
@@ -1378,6 +1426,45 @@ void InventoryManager::logDiscoveryFailedMessage(
     }
 }
 
+bool InventoryManager::reportRefreshCommandFailure(
+    mctp_eid_t eid, int rc, const diagnostics::CommandDiagnostic& diagnostic,
+    const std::string& messageError, const std::string& resolution,
+    dbus::MctpInterfaces mctpInterfaces, bool forceInformational)
+{
+    // Preserve the existing preference for a specific device-health cause.
+    // Invalid PLDM data must retain its own command diagnostic.
+    if (rc != PLDM_ERROR_INVALID_DATA &&
+        logDeviceStatusErrors(eid, forceInformational, "FWUpdate"))
+    {
+        if (rc == PLDM_REQUESTER_MCTP_TRANSPORT_ERROR)
+        {
+            handler.clearTransportError(eid);
+        }
+        return false;
+    }
+    if (rc == PLDM_REQUESTER_MCTP_TRANSPORT_ERROR &&
+        handleTransportError(handler, eid, diagnostic.command, PLDM_FWUP,
+                             !forceInformational))
+    {
+        return false;
+    }
+    if (diagnostic.message &&
+        getNvidiaUpdateMessageDefinition(*diagnostic.message))
+    {
+        logCommandDiagnostic(
+            diagnostic,
+            forceInformational ? LogLevel::Informational : LogLevel::Critical);
+    }
+    else
+    {
+        // Preserve legacy reporting when no NVIDIA diagnostic was collected
+        // or the build does not provide NVIDIA message definitions.
+        logDiscoveryFailedMessage(eid, messageError, resolution, mctpInterfaces,
+                                  "FWUpdate", forceInformational);
+    }
+    return true;
+}
+
 exec::task<int> InventoryManager::refreshSingleEndpoint(
     mctp_eid_t eid, dbus::MctpInterfaces& mctpInterfaces, bool isTarget,
     bool logCritical)
@@ -1386,6 +1473,7 @@ exec::task<int> InventoryManager::refreshSingleEndpoint(
     const bool forceInformational = !isTarget && !logCritical;
 
     std::string messageError{};
+    diagnostics::CommandDiagnostic commandDiagnostic;
     // discoveryResolution captures the resolution message from discovery
     // functions (queryDeviceIdentifiers/getFirmwareParameters). It is not
     // used because FW Update operations require a specific resolution
@@ -1423,16 +1511,15 @@ exec::task<int> InventoryManager::refreshSingleEndpoint(
 
     info("Refreshing descriptors for endpoint ID {EID}", "EID", eid);
 
-    auto rc = co_await queryDeviceIdentifiers(eid, messageError,
-                                              discoveryResolution, logCritical);
+    auto rc =
+        co_await queryDeviceIdentifiers(eid, messageError, discoveryResolution,
+                                        logCritical, &commandDiagnostic);
     if (rc != PLDM_SUCCESS)
     {
-        if (rc == PLDM_ERROR_INVALID_DATA ||
-            !logDeviceStatusErrors(eid, forceInformational, "FWUpdate"))
+        if (reportRefreshCommandFailure(eid, rc, commandDiagnostic,
+                                        messageError, resolution,
+                                        mctpInterfaces, forceInformational))
         {
-            logDiscoveryFailedMessage(eid, messageError, resolution,
-                                      mctpInterfaces, "FWUpdate",
-                                      forceInformational);
             if (isTarget)
             {
                 error(

@@ -56,13 +56,14 @@ namespace pldm::transport
  *  unpack_pldm_header in request_test.cpp), so handleTransportError()
  *  calls land here and the tests can observe the forwarded arguments.
  */
-void createMctpTransportRedfishEvent(
+bool createMctpTransportRedfishEvent(
     mctp_eid_t /*eid*/, const std::string& /*commandName*/,
     uint32_t /*errorCode*/, uint8_t /*binding*/, uint8_t /*direction*/,
     const std::string& /*logNamespace*/, bool critical)
 {
     ++g_transportEventCalls;
     g_lastTransportEventCritical = critical;
+    return true;
 }
 
 } // namespace pldm::transport
@@ -238,7 +239,8 @@ TEST_F(UpdateAndUtilityTest, handleTransportError_clearsStoredError)
 
     g_transportEventCalls = 0;
     g_lastTransportEventCritical = true;
-    handleTransportError(reqHandler, eid, "RequestUpdate", PLDM_FWUP);
+    EXPECT_TRUE(
+        handleTransportError(reqHandler, eid, "RequestUpdate", PLDM_FWUP));
 
     EXPECT_FALSE(reqHandler.hasTransportError(eid));
     EXPECT_EQ(g_transportEventCalls, 1u);

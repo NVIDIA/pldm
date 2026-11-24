@@ -325,11 +325,12 @@ TEST_F(MctpErrorHandlingTest,
     mockedDeviceHasErrors = true;
     constexpr mctp_eid_t eid = 0x20;
 
-    pldm::transport::createMctpTransportRedfishEvent(
+    const bool reported = pldm::transport::createMctpTransportRedfishEvent(
         eid, "RequestUpdate", EHOSTUNREACH, MCTP_BINDING_UNKNOWN, MCTP_DIR_TX,
         "FWUpdate");
 
     EXPECT_EQ(queryDeviceStatusCalls, 1u);
+    EXPECT_FALSE(reported);
     EXPECT_TRUE(logCalls.empty());
 }
 
@@ -338,11 +339,12 @@ TEST_F(MctpErrorHandlingTest, createRedfishEventLogsSyncErrorWhenDeviceHealthy)
     mockedDeviceName = "GPU_1";
     mockedDeviceHasErrors = false;
 
-    pldm::transport::createMctpTransportRedfishEvent(
+    const bool reported = pldm::transport::createMctpTransportRedfishEvent(
         0x21, "GetPDR", EHOSTUNREACH, MCTP_BINDING_UNKNOWN, MCTP_DIR_TX,
         "FWUpdate");
 
     EXPECT_EQ(queryDeviceStatusCalls, 1u);
+    EXPECT_TRUE(reported);
     ASSERT_EQ(logCalls.size(), 1u);
     EXPECT_EQ(logCalls[0].logNamespace, "FWUpdate");
     EXPECT_EQ(logCalls[0].level, sdbusplus::xyz::openbmc_project::Logging::

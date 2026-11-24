@@ -87,6 +87,12 @@ class RequestRetryTimer
         return PLDM_SUCCESS;
     }
 
+    /** @brief Let inventory reporting own a synchronous transport failure. */
+    void setTransportErrorHandler(std::function<void(int)> handler)
+    {
+        transportErrorHandler = std::move(handler);
+    }
+
     /** @brief Stops the timer and no further request retries happen */
     void stop()
     {
@@ -104,6 +110,8 @@ class RequestRetryTimer
     std::chrono::milliseconds
         timeout;            //!< time to wait between each retry in milliseconds
     sdbusplus::Timer timer; //!< manages starting timers and handling timeouts
+
+    std::function<void(int)> transportErrorHandler;
 
     /** @brief Hook invoked before attempting a retry
      *
@@ -239,9 +247,16 @@ class Request final : public RequestRetryTimer
                             pldm::utils::getPldmCommandName(hdrFields.pldm_type,
                                                             hdrFields.command);
 
-                        pldm::transport::createMctpTransportRedfishEvent(
-                            eid, commandName, savedErrno, MCTP_BINDING_UNKNOWN,
-                            MCTP_DIR_TX);
+                        if (transportErrorHandler)
+                        {
+                            transportErrorHandler(savedErrno);
+                        }
+                        else
+                        {
+                            pldm::transport::createMctpTransportRedfishEvent(
+                                eid, commandName, savedErrno,
+                                MCTP_BINDING_UNKNOWN, MCTP_DIR_TX);
+                        }
                     }
                 }
                 else

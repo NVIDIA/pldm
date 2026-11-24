@@ -128,6 +128,8 @@ exec::task<int> sendRecvPldmMsgOverMctp(
  * PLDM_REQUESTER_MCTP_TRANSPORT_ERROR. Timeout and other application errors
  * should be handled separately by caller.
  *
+ *  @return True if a transport Redfish event was emitted.
+ *
  *  @param[in] handler - Requester handler with transport error tracking
  *  @param[in] eid - Endpoint ID that failed
  *  @param[in] commandName - Name of PLDM command for logging (e.g.,
@@ -135,10 +137,9 @@ exec::task<int> sendRecvPldmMsgOverMctp(
  *  @param[in] pldmType - PLDM type to filter errors (default: PLDM_FWUP for
  * Type 5, can also use PLDM_BASE for Type 0)
  *  @param[in] critical - Emit the transport Redfish event at Critical
- * severity. Set only for endpoints validated by a PreUpdateValidation update
- * request, where the failure rejects the whole request.
+ * severity for explicitly targeted endpoints or PreUpdateValidation failures.
  */
-void handleTransportError(RequesterHandler& handler, mctp_eid_t eid,
+bool handleTransportError(RequesterHandler& handler, mctp_eid_t eid,
                           const std::string& commandName,
                           uint8_t pldmType = PLDM_FWUP, bool critical = false);
 

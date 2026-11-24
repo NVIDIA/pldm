@@ -7,6 +7,7 @@
 
 #include <dlfcn.h>
 #include <libpldm/base.h>
+#include <libpldm/firmware_update.h>
 #include <libpldm/pldm.h>
 #include <systemd/sd-event.h>
 
@@ -44,7 +45,7 @@ static bool g_lastMctpTransportRedfishEventCritical = true;
 namespace pldm::transport
 {
 
-void test_createMctpTransportRedfishEvent(
+bool test_createMctpTransportRedfishEvent(
     mctp_eid_t /*eid*/, const std::string& /*commandName*/,
     uint32_t /*errorCode*/, uint8_t /*binding*/, uint8_t /*direction*/,
     const std::string& /*logNamespace*/, bool critical)
@@ -55,6 +56,7 @@ void test_createMctpTransportRedfishEvent(
     {
         throw std::runtime_error("redfish event failure");
     }
+    return true;
 }
 
 } // namespace pldm::transport
@@ -535,6 +537,58 @@ TEST_F(RequestIntfTest, sendMsgFailFwupNoRetries)
     // Request::send() raises the transport event at the default
     // (non-critical) severity; only pre-update validation escalates.
     EXPECT_FALSE(g_lastMctpTransportRedfishEventCritical);
+}
+
+TEST_F(RequestIntfTest, inventoryTransportFailureIsDeferredToCaller)
+{
+    pldm::Request requestMsg(sizeof(pldm_msg_hdr), 0);
+    auto* hdr = reinterpret_cast<pldm_msg_hdr*>(requestMsg.data());
+    hdr->request = 1;
+    hdr->type = PLDM_FWUP;
+    hdr->command = PLDM_QUERY_DEVICE_IDENTIFIERS;
+    MockPldmTransport mockTransport;
+    EXPECT_CALL(mockTransport, sendMsg(testing::_, testing::_, testing::_))
+        .WillOnce([](pldm_tid_t, const void*, size_t) {
+            errno = EHOSTUNREACH;
+            return static_cast<pldm_requester_rc_t>(-1);
+        });
+    Request request(&mockTransport, eid, event, std::move(requestMsg), 0,
+                    milliseconds(100), false);
+    int errorCode = 0;
+    request.setTransportErrorHandler([&errorCode](int value) {
+        errorCode = value;
+    });
+    EXPECT_EQ(request.start(), PLDM_ERROR);
+    EXPECT_EQ(errorCode, EHOSTUNREACH);
+    EXPECT_EQ(g_mctpTransportRedfishEventCalls, 0U);
+}
+
+TEST_F(RequestIntfTest, inventoryTransportCauseIsReportedOnlyAfterLastRetry)
+{
+    pldm::Request requestMsg(sizeof(pldm_msg_hdr), 0);
+    auto* hdr = reinterpret_cast<pldm_msg_hdr*>(requestMsg.data());
+    hdr->request = 1;
+    hdr->type = PLDM_FWUP;
+    hdr->command = PLDM_GET_FIRMWARE_PARAMETERS;
+    MockPldmTransport mockTransport;
+    EXPECT_CALL(mockTransport, sendMsg(testing::_, testing::_, testing::_))
+        .Times(2)
+        .WillRepeatedly([](pldm_tid_t, const void*, size_t) {
+            errno = EHOSTUNREACH;
+            return static_cast<pldm_requester_rc_t>(-1);
+        });
+    Request request(&mockTransport, eid, event, std::move(requestMsg), 1,
+                    milliseconds(1), false);
+    size_t failures = 0;
+    request.setTransportErrorHandler([&failures](int value) {
+        ++failures;
+        EXPECT_EQ(value, EHOSTUNREACH);
+    });
+    EXPECT_EQ(request.start(), PLDM_SUCCESS);
+    EXPECT_EQ(failures, 0U);
+    waitEventExpiry(milliseconds(20));
+    EXPECT_EQ(failures, 1U);
+    EXPECT_EQ(g_mctpTransportRedfishEventCalls, 0U);
 }
 
 TEST_F(RequestIntfTest, sendMsgThrowsPropagates)

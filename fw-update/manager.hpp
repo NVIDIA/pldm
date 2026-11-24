@@ -128,6 +128,9 @@ class Manager : public pldm::MctpDiscoveryHandlerIntf
                            componentInfoMap, componentNameMap,
                            downstreamComponentInfoMap, downstreamDeviceNameMap)
     {
+        inventoryMgr.setDeviceNameCallback([this](mctp_eid_t eid) {
+            return updateManager.getDeviceName(eid);
+        });
         try
         {
             parseConfig(fwUpdateConfigFile, fwInventoryInfo,

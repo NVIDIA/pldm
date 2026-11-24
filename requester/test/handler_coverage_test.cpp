@@ -1275,3 +1275,69 @@ TEST_F(HandlerCoverageTest,
     EXPECT_EQ(handler.unregisterRequest(eid, queuedId1, 0, 1), PLDM_SUCCESS);
     EXPECT_EQ(handler.unregisterRequest(eid, activeId, 0, 0), PLDM_SUCCESS);
 }
+
+TEST_F(HandlerCoverageTest, inventorySendFailurePreservesTransportCause)
+{
+    for (auto command :
+         {PLDM_QUERY_DEVICE_IDENTIFIERS, PLDM_GET_FIRMWARE_PARAMETERS})
+    {
+        SCOPED_TRACE(command);
+        MockPldmTransport transport;
+        EXPECT_CALL(transport, sendMsg(testing::_, testing::_, testing::_))
+            .WillOnce([](pldm_tid_t, const void*, size_t) {
+                errno = EHOSTUNREACH;
+                return static_cast<pldm_requester_rc_t>(-1);
+            });
+        Handler<Request> handler(&transport, event, instanceIdDb, false,
+                                 seconds(1), 0, milliseconds(1));
+        constexpr mctp_eid_t endpoint = 13;
+        auto id = instanceIdDb.next(endpoint);
+        ASSERT_TRUE(id.has_value());
+        bool completed = false;
+        EXPECT_NE(handler.registerRequest(
+                      endpoint, *id, PLDM_FWUP, command,
+                      makeValidRequest(*id, PLDM_FWUP, command),
+                      [&](mctp_eid_t, const pldm_msg* response, size_t length) {
+                          completed = true;
+                          EXPECT_EQ(response, nullptr);
+                          EXPECT_EQ(length, 0U);
+                          auto cause =
+                              handler.getTransportError(endpoint, PLDM_FWUP);
+                          ASSERT_TRUE(cause.has_value());
+                          EXPECT_EQ(cause->errorCode, EHOSTUNREACH);
+                          EXPECT_EQ(cause->direction, MCTP_DIR_TX);
+                          EXPECT_EQ(cause->binding, MCTP_BINDING_UNKNOWN);
+                      }),
+                  PLDM_SUCCESS);
+        EXPECT_TRUE(completed);
+        handler.clearTransportError(endpoint);
+        EXPECT_FALSE(handler.hasTransportError(endpoint));
+    }
+}
+
+TEST_F(HandlerCoverageTest, unansweredInventoryRequestHasNoTransportCause)
+{
+    MockPldmTransport transport;
+    EXPECT_CALL(transport, sendMsg(testing::_, testing::_, testing::_))
+        .WillOnce(Return(PLDM_REQUESTER_SUCCESS));
+    Handler<Request> handler(&transport, event, instanceIdDb, false, seconds(1),
+                             0, milliseconds(1));
+    constexpr mctp_eid_t endpoint = 13;
+    auto id = instanceIdDb.next(endpoint);
+    ASSERT_TRUE(id.has_value());
+    bool completed = false;
+    ASSERT_EQ(
+        handler.registerRequest(
+            endpoint, *id, PLDM_FWUP, PLDM_QUERY_DEVICE_IDENTIFIERS,
+            makeValidRequest(*id, PLDM_FWUP, PLDM_QUERY_DEVICE_IDENTIFIERS),
+            [&](mctp_eid_t, const pldm_msg* response, size_t length) {
+                completed = true;
+                EXPECT_EQ(response, nullptr);
+                EXPECT_EQ(length, 0U);
+                EXPECT_FALSE(handler.hasTransportError(endpoint));
+            }),
+        PLDM_SUCCESS);
+    handler.instanceIdExpiryCallBack(
+        {endpoint, *id, PLDM_FWUP, PLDM_QUERY_DEVICE_IDENTIFIERS});
+    EXPECT_TRUE(completed);
+}

@@ -1131,3 +1131,110 @@ TEST_F(InventoryManagerInternalTest,
     EXPECT_THROW(stdexec::sync_wait(manager.refreshDownstreamInventory(eid)),
                  pldm::InstanceIdError);
 }
+
+#ifdef OEM_NVIDIA
+namespace
+{
+void checkRefreshFailureReporting(InventoryManager& manager,
+                                  pldm_firmware_update_commands command)
+{
+    constexpr mctp_eid_t eid = 48;
+    AsyncDbusObjectServer loggingService("xyz.openbmc_project.Logging");
+    auto statusIface = loggingService.server->add_interface(
+        "/com/nvidia/state/device_status/48", "com.nvidia.State.DeviceState");
+    statusIface->register_property(
+        "DeviceStatus",
+        makeStatusMap(
+            DeviceState::DeviceHealth::Degraded,
+            {{7,
+              DeviceState::ErrorClass::MCTP,
+              {{"REDFISH_MESSAGE_ID",
+                "NvidiaResourceEvent.1.0.DeviceDriverErrorsDetected"},
+               {"REDFISH_MESSAGE_ARGS",
+                "MCTPControlMessage,Device48,I2C arbitration loss"}}}}));
+    statusIface->initialize();
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    auto& connection =
+        utils::RecordingAsioConnectionProvider::getAsioConnection();
+    dbus::MctpInterfaces interfaces;
+    auto timeout =
+        diagnostics::commandFailure(command, diagnostics::FailureStage::timeout,
+                                    "Device48", PLDM_ERROR_NOT_READY);
+    for (bool informational : {false, true})
+    {
+        SCOPED_TRACE(informational);
+        connection->reset();
+        // A specific MCTP cause replaces the otherwise redundant timeout.
+        EXPECT_FALSE(manager.reportRefreshCommandFailure(
+            eid, PLDM_ERROR_NOT_READY, timeout, "timeout", "retry", interfaces,
+            informational));
+        ASSERT_EQ(connection->loggingCalls.size(), 1U);
+        EXPECT_EQ(connection->loggingCalls.front().additionalData.at(
+                      "REDFISH_MESSAGE_ID"),
+                  "NvidiaResourceEvent.1.0.DeviceDriverErrorsDetected");
+        EXPECT_EQ(connection->loggingCalls.front().severity,
+                  levelString(informational ? LogLevel::Informational
+                                            : LogLevel::Critical));
+        // Malformed PLDM data is reported directly, even with health errors.
+        connection->reset();
+        auto decode = diagnostics::commandFailure(
+            command, diagnostics::FailureStage::decoding, "Device48",
+            PLDM_ERROR_INVALID_LENGTH);
+        EXPECT_TRUE(manager.reportRefreshCommandFailure(
+            eid, PLDM_ERROR_INVALID_DATA, decode, "decode failed", "retry",
+            interfaces, informational));
+        ASSERT_EQ(connection->loggingCalls.size(), 1U);
+        EXPECT_EQ(connection->loggingCalls.front().messageId,
+                  "NvidiaUpdate.1.4.PLDMCommandDecodingFailed");
+        EXPECT_EQ(connection->loggingCalls.front().severity,
+                  levelString(informational ? LogLevel::Informational
+                                            : LogLevel::Critical));
+        // A healthy endpoint supplies no more-specific cause: log the timeout.
+        statusIface->set_property(
+            "DeviceStatus",
+            makeStatusMap(DeviceState::DeviceHealth::Healthy, {}));
+        connection->reset();
+        EXPECT_TRUE(manager.reportRefreshCommandFailure(
+            eid, PLDM_ERROR_NOT_READY, timeout, "timeout", "retry", interfaces,
+            informational));
+        ASSERT_EQ(connection->loggingCalls.size(), 1U);
+        EXPECT_EQ(connection->loggingCalls.front().messageId,
+                  "NvidiaUpdate.1.4.PLDMCommandResponseTimedOut");
+        EXPECT_EQ(connection->loggingCalls.front().severity,
+                  levelString(informational ? LogLevel::Informational
+                                            : LogLevel::Critical));
+        statusIface->set_property(
+            "DeviceStatus",
+            makeStatusMap(
+                DeviceState::DeviceHealth::Degraded,
+                {{7,
+                  DeviceState::ErrorClass::MCTP,
+                  {{"REDFISH_MESSAGE_ID",
+                    "NvidiaResourceEvent.1.0.DeviceDriverErrorsDetected"},
+                   {"REDFISH_MESSAGE_ARGS",
+                    "MCTPControlMessage,Device48,I2C arbitration loss"}}}}));
+    }
+    // Preserve the old fallback if no command diagnostic was collected.
+    statusIface->set_property(
+        "DeviceStatus", makeStatusMap(DeviceState::DeviceHealth::Healthy, {}));
+    connection->reset();
+    EXPECT_TRUE(manager.reportRefreshCommandFailure(
+        eid, PLDM_ERROR, {}, "discovery failed", "retry", interfaces, false));
+    ASSERT_EQ(connection->loggingCalls.size(), 1U);
+    EXPECT_EQ(connection->loggingCalls.front().additionalData.at(
+                  "REDFISH_MESSAGE_ID"),
+              resourceErrorsId);
+    connection->reset();
+}
+} // namespace
+
+TEST_F(InventoryManagerInternalTest, queryIdentifiersSelectsOneFailureReport)
+{
+    InventoryManager manager(nullptr, reqHandler, instanceIdDb, nullptr,
+                             nullptr, nullptr, descriptorMap,
+                             downstreamDescriptorMap, componentInfoMap,
+                             downstreamComponentInfoMap);
+    checkRefreshFailureReporting(manager, PLDM_QUERY_DEVICE_IDENTIFIERS);
+}
+
+#endif

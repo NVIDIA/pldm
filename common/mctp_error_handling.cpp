@@ -145,7 +145,7 @@ MctpError createMctpErrorObject(mctp_eid_t destEid, int errorCode,
     return mctpErr;
 }
 
-void createMctpTransportRedfishEvent(
+bool createMctpTransportRedfishEvent(
     mctp_eid_t eid, const std::string& commandName, uint32_t errorCode,
     uint8_t binding, uint8_t direction, const std::string& logNamespace,
     bool critical)
@@ -184,7 +184,7 @@ void createMctpTransportRedfishEvent(
                     "creation for {DEVICE_NAME} and EID {EID}",
                     "DEVICE_NAME", componentName.value_or("Unknown"), "EID",
                     eid);
-                return;
+                return false;
             }
         }
 
@@ -214,7 +214,9 @@ void createMctpTransportRedfishEvent(
         createLogEntry(
             registry->registryId, argsStr, registry->resolution, logNamespace,
             critical ? Level::Critical : Level::Informational, extraData);
+        return true;
     }
+    return false;
 }
 
 } // namespace transport

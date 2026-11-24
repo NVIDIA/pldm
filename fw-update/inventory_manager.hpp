@@ -16,6 +16,7 @@
  */
 #pragma once
 
+#include "command_diagnostics.hpp"
 #include "common/instance_id.hpp"
 #include "common/types.hpp"
 #include "fw_update_utility.hpp"
@@ -218,6 +219,13 @@ class InventoryManager
         configurations = updatedConfigurations;
     }
 
+    /** @brief Name source for command diagnostics. Production uses
+     *         UpdateManager::getDeviceName. */
+    void setDeviceNameCallback(std::function<std::string(mctp_eid_t)> callback)
+    {
+        deviceNameCallback = std::move(callback);
+    }
+
     /** @brief Handler for QueryDeviceIdentifiers command response
      *
      *  The response of the QueryDeviceIdentifiers is processed and firmware
@@ -232,7 +240,9 @@ class InventoryManager
      */
     exec::task<int> parseQueryDeviceIdentifiersResponse(
         mctp_eid_t eid, const pldm_msg* response, size_t respMsgLen,
-        std::string& messageError, std::string& resolution);
+        std::string& messageError, std::string& resolution,
+        diagnostics::CommandDiagnostic* diagnostic = nullptr,
+        std::string_view requestBytes = {});
 
     /** @brief Handler for GetFirmwareParameters command response
      *
@@ -410,7 +420,16 @@ class InventoryManager
      */
     exec::task<int> queryDeviceIdentifiers(
         mctp_eid_t eid, std::string& messageError, std::string& resolution,
-        bool logCritical = false);
+        bool logCritical = false,
+        diagnostics::CommandDiagnostic* diagnostic = nullptr);
+
+    /** @brief Capture a command failure without emitting logs outside an
+     * update. */
+    void recordCommandFailure(mctp_eid_t eid,
+                              diagnostics::CommandDiagnostic* diagnostic,
+                              pldm_firmware_update_commands command,
+                              diagnostics::FailureStage failure, int code,
+                              std::string_view bytes = {}) const;
 
     /** @brief Obtain Firmware Device Name from configuration or descriptors.
      */
@@ -450,6 +469,15 @@ class InventoryManager
     bool logDeviceStatusErrors(const mctp_eid_t eid,
                                bool overrideSeverity = false,
                                const std::string& logNamespace = "");
+
+    /** @brief Report a specific device-health cause or the command fallback.
+     *  @return true when command/discovery fallback reporting was used.
+     */
+    bool reportRefreshCommandFailure(
+        mctp_eid_t eid, int rc,
+        const diagnostics::CommandDiagnostic& diagnostic,
+        const std::string& messageError, const std::string& resolution,
+        dbus::MctpInterfaces mctpInterfaces, bool forceInformational);
 
     /**
      * @brief log devicediscovery failed messages
@@ -516,6 +544,9 @@ class InventoryManager
 
     /** @brief Latest configuration bindings from Entity Manager */
     Configurations configurations;
+
+    /** @brief UpdateManager::getDeviceName. */
+    std::function<std::string(mctp_eid_t)> deviceNameCallback;
 };
 
 /**

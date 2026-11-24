@@ -50,7 +50,7 @@ exec::task<int> sendRecvPldmMsgOverMctp(
     co_return rc;
 }
 
-void handleTransportError(RequesterHandler& handler, mctp_eid_t eid,
+bool handleTransportError(RequesterHandler& handler, mctp_eid_t eid,
                           const std::string& commandName, uint8_t pldmType,
                           bool critical)
 {
@@ -58,12 +58,14 @@ void handleTransportError(RequesterHandler& handler, mctp_eid_t eid,
 
     if (errorInfo)
     {
-        pldm::transport::createMctpTransportRedfishEvent(
+        const bool reported = pldm::transport::createMctpTransportRedfishEvent(
             eid, commandName, errorInfo->errorCode, errorInfo->binding,
             errorInfo->direction, "FWUpdate", critical);
 
         handler.clearTransportError(eid);
+        return reported;
     }
+    return false;
 }
 
 } // namespace pldm::fw_update
