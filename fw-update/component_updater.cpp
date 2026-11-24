@@ -966,14 +966,9 @@ Response ComponentUpdater::applyComplete(const pldm_msg* request,
                                         &compActivationModification);
     if (rc)
     {
-        auto [messageStatus, oemMessageId, oemMessageError,
-              oemResolution] = getOemMessage(PLDM_APPLY_COMPLETE, PLDM_ERROR);
-        if (messageStatus)
-        {
-            updateManager->createMessageRegistryResourceErrors(
-                eid, fwDeviceIDRecord, componentIndex, oemMessageId,
-                oemMessageError, oemResolution);
-        }
+        reportCommandFailure(PLDM_APPLY_COMPLETE,
+                             diagnostics::FailureStage::decoding, rc,
+                             diagnostics::packetBytes(request, payloadLength));
         error(
             "Failed to decode apply complete request for endpoint ID '{EID}', response code '{RC}'",
             "EID", eid, "RC", rc);
@@ -988,8 +983,7 @@ Response ComponentUpdater::applyComplete(const pldm_msg* request,
         }
         pldmRequest = std::make_unique<sdeventplus::source::Defer>(
             updateManager->event, [this](EventBase&) {
-                completeFailedStatusHandler(applyFailed, PLDM_APPLY_COMPLETE,
-                                            PLDM_ERROR_INVALID_DATA);
+                completeFailedStatusHandler(applyFailed, PLDM_APPLY_COMPLETE);
             });
         return response;
     }
@@ -1040,8 +1034,7 @@ Response ComponentUpdater::applyComplete(const pldm_msg* request,
                     "Failed to apply component endpoint ID '{EID}' and version '{COMPONENT_VERSION}', error - {ERROR}",
                     "EID", eid, "COMPONENT_VERSION", compVersion, "ERROR",
                     applyResult);
-                completeFailedStatusHandler(applyFailed, PLDM_APPLY_COMPLETE,
-                                            applyResult);
+                completeFailedStatusHandler(applyFailed, PLDM_APPLY_COMPLETE);
             }
         };
 
@@ -1453,6 +1446,8 @@ exec::task<int> ComponentUpdater::sendGetStatusRequest(
                                     PLDM_GET_STATUS_REQ_BYTES);
     if (rc)
     {
+        reportCommandFailure(PLDM_GET_STATUS,
+                             diagnostics::FailureStage::encoding, rc);
         updateManager->instanceIdDb.free(eid, instanceId);
         error("encode_get_status_req failed, EID={EID}, "
               "ComponentIndex={COMPONENTINDEX}, RC={RC}",
@@ -1463,6 +1458,7 @@ exec::task<int> ComponentUpdater::sendGetStatusRequest(
     printBuffer(pldm::utils::Tx, request,
                 ("Send GetStatusRequest for EID=" + std::to_string(eid)));
 
+    const Request requestBytes(request);
     rc = co_await sendRecvPldmMsgOverMctp(eid, request, &response, &respMsgLen);
     if (rc)
     {
@@ -1508,7 +1504,8 @@ exec::task<int> ComponentUpdater::sendGetStatusRequest(
     uint8_t currentFDState = 0;
     uint8_t progressPercent = 0x65;
     rc = co_await processGetStatusResponse(
-        eid, response, respMsgLen, currentFDState, progressPercent, retryCount);
+        eid, response, respMsgLen, currentFDState, progressPercent, retryCount,
+        requestBytes);
     if (rc == PLDM_ERROR_INVALID_DATA)
     {
         if (retryCount < maxDecodeFailureRetries)
@@ -1534,7 +1531,8 @@ exec::task<int> ComponentUpdater::sendGetStatusRequest(
 
 exec::task<int> ComponentUpdater::processGetStatusResponse(
     mctp_eid_t eid, const pldm_msg* response, size_t respMsgLen,
-    uint8_t& currentFDState, uint8_t& progressPercent, uint8_t retryCount)
+    uint8_t& currentFDState, uint8_t& progressPercent, uint8_t retryCount,
+    std::span<const uint8_t> requestBytes)
 {
     printBuffer(pldm::utils::Rx, response, respMsgLen,
                 ("Received GetStatus Response from EID=" +
@@ -1554,14 +1552,9 @@ exec::task<int> ComponentUpdater::processGetStatusResponse(
     {
         if (retryCount >= maxDecodeFailureRetries)
         {
-            auto [messageStatus, oemMessageId, oemMessageError,
-                  oemResolution] = getOemMessage(PLDM_GET_STATUS, PLDM_ERROR);
-            if (messageStatus)
-            {
-                updateManager->createMessageRegistryResourceErrors(
-                    eid, fwDeviceIDRecord, componentIndex, oemMessageId,
-                    oemMessageError, oemResolution);
-            }
+            reportCommandFailure(
+                PLDM_GET_STATUS, diagnostics::FailureStage::decoding, rc,
+                diagnostics::packetBytes(response, respMsgLen));
             error("Decoding GetStatus response failed, EID={EID}, "
                   "ComponentIndex={COMPONENTINDEX}, CC={CC}",
                   "EID", eid, "COMPONENTINDEX", componentIndex, "CC",
@@ -1572,6 +1565,14 @@ exec::task<int> ComponentUpdater::processGetStatusResponse(
     }
     if (completionCode)
     {
+        const auto snapshot =
+            completionCode == PLDM_ERROR_INVALID_DATA ||
+                    completionCode == PLDM_ERROR_INVALID_LENGTH
+                ? diagnostics::packetBytes(requestBytes)
+                : std::string{};
+        reportCommandFailure(PLDM_GET_STATUS,
+                             diagnostics::FailureStage::completion,
+                             completionCode, snapshot);
         error("GetStatus response failed with error, EID={EID}, "
               "ComponentIndex={COMPONENTINDEX}, CC={CC}",
               "EID", eid, "COMPONENTINDEX", componentIndex, "CC",

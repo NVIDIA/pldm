@@ -381,7 +381,8 @@ class ComponentUpdater
      */
     exec::task<int> processGetStatusResponse(
         mctp_eid_t eid, const pldm_msg* response, size_t respMsgLen,
-        uint8_t& currentFDState, uint8_t& progressPercent, uint8_t retryCount);
+        uint8_t& currentFDState, uint8_t& progressPercent, uint8_t retryCount,
+        std::span<const uint8_t> requestBytes = {});
 
     exec::task<int> sendRecvPldmMsgOverMctp(mctp_eid_t eid, Request& request,
                                             const pldm_msg** responseMsg,

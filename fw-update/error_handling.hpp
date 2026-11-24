@@ -970,21 +970,21 @@ static ErrorMapping applyCompleteMapping{
       "Retry firmware update operation",
       NvidiaUpdateMessage::applyCompleteTimedOut}},
     {PLDM_FWUP_APPLY_FAILURE_MEMORY_ISSUE,
-     {"Applying the image failed due to write operation failure",
-      "Retry firmware update operation."}},
+     {"Applying the image failed due to write operation failure (PLDM ApplyComplete: PLDM_FWUP_APPLY_FAILURE_MEMORY_ISSUE (0x02))",
+      "Retry the firmware update. If the failure recurs, collect the BMC and target-device logs and contact support."}},
     {PLDM_ERROR,
      {"Received an invalid or corrupted request for the component apply status; so the update failed.",
       "Retry firmware update operation."}},
     {PLDM_FWUP_APPLY_FAILURE_SECURITY_REVISION_ERROR,
-     {"Applying the image failed due to security revision error",
-      "Verify the contents of the FW package"}},
+     {"Applying the image failed due to security revision error (PLDM ApplyComplete: PLDM_FWUP_APPLY_FAILURE_SECURITY_REVISION_ERROR (0x10))",
+      "Resolve the security-revision mismatch reported by the target, then retry the firmware update. If the failure recurs, collect the BMC and target-device logs and contact support."}},
     {PLDM_FWUP_GENERIC_ERROR,
-     {"Applying the image failed with a generic error.",
-      "Retry firmware update operation"}},
+     {"Applying the image failed with a generic error (PLDM ApplyComplete: PLDM_FWUP_GENERIC_ERROR (0x0A))",
+      "Retry the firmware update. If the failure recurs, collect the BMC and target-device logs and contact support."}},
 #ifdef OEM_NVIDIA
     {applyAuthFailure,
-     {"Authentication failed after applying the image",
-      "Retry firmware update operation."}}
+     {"Authentication failed after applying the image (PLDM ApplyComplete: applyAuthFailure (0xB0))",
+      "Retry the firmware update. If the failure recurs, collect the BMC and target-device logs and contact support."}}
 #endif
 };
 
@@ -1150,6 +1150,15 @@ inline std::tuple<bool, std::string, std::string, std::string> getOemMessage(
     {
         error("No mapping found for command: {COMMANDTYPE}", "COMMANDTYPE",
               (unsigned)commandType);
+    }
+    if (!status && commandType == PLDM_APPLY_COMPLETE &&
+        errorCode != PLDM_SUCCESS)
+    {
+        status = true;
+        oemMessageError = std::format(
+            "PLDM ApplyComplete failed with device result 0x{:02X}", errorCode);
+        oemResolution =
+            "Retry the firmware update. If the failure recurs, collect the BMC and target-device logs and contact support.";
     }
     return {status, oemMessageId, oemMessageError, oemResolution};
 }
