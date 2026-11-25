@@ -84,6 +84,7 @@ ErrorCode constexpr fwUpdateBlocked = 0xD0;
 enum class NvidiaUpdateMessage
 {
     firmwarePackageNoMatchingDevices,
+    firmwarePackageDuplicateDeviceMatch,
     requestedTargetUnavailableForUpdate,
     requestedTargetNotSupportedByPackage,
     firmwarePackageHeaderUnavailable,
@@ -127,6 +128,7 @@ enum class NvidiaUpdateMessageArgumentType
     packageVersionSignatureVersion,
     target,
     targetPackageVersion,
+    packageVersionDevice,
     componentPackageVersionComparisonStamp,
     componentVersionPackageVersionReason,
     componentTransferProgress,
@@ -166,6 +168,12 @@ inline std::optional<NvidiaUpdateMessageDefinition>
                 "Obtain a valid firmware package for this platform from a trusted source that contains images for the devices in this system, then retry the firmware update.",
                 NvidiaUpdateMessageArgumentType::packageVersion,
                 NvidiaUpdateMessageSeverity::critical};
+        case NvidiaUpdateMessage::firmwarePackageDuplicateDeviceMatch:
+            return NvidiaUpdateMessageDefinition{
+                "NvidiaUpdate.1.4.FirmwarePackageDuplicateDeviceMatch",
+                "No action is required for the current update. For subsequent updates, use a firmware package in which only one Firmware Device ID Record matches each device.",
+                NvidiaUpdateMessageArgumentType::packageVersionDevice,
+                NvidiaUpdateMessageSeverity::informational};
         case NvidiaUpdateMessage::requestedTargetUnavailableForUpdate:
             return NvidiaUpdateMessageDefinition{
                 "NvidiaUpdate.1.3.RequestedTargetUnavailableForUpdate",
@@ -381,6 +389,7 @@ inline std::optional<NvidiaUpdateMessageDefinition>
 struct NvidiaUpdateMessageFacts
 {
     std::string_view packageVersion{};
+    std::string_view device{};
     std::string_view target{};
     std::string_view component{};
     std::string_view componentVersion{};
@@ -475,6 +484,9 @@ inline std::vector<std::string> nvidiaUpdateMessageArguments(
         case Arg::targetPackageVersion:
             return {std::string{facts.target},
                     std::string{facts.packageVersion}};
+        case Arg::packageVersionDevice:
+            return {std::string{facts.packageVersion},
+                    std::string{facts.device}};
         case Arg::componentPackageVersionComparisonStamp:
             return {std::string{facts.component},
                     std::string{facts.packageVersion},

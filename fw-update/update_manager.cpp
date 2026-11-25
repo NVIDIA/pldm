@@ -694,6 +694,23 @@ std::string UpdateManager::getActivationMethod(
     return compActivationMethods;
 }
 
+std::string UpdateManagerBase::getDeviceName(mctp_eid_t eid) const
+{
+    return std::format("eid:{}", static_cast<unsigned>(eid));
+}
+
+std::string UpdateManager::getDeviceName(mctp_eid_t eid) const
+{
+    if (targetNameCallback)
+    {
+        if (auto name = targetNameCallback(eid); !name.empty())
+        {
+            return name;
+        }
+    }
+    return std::format("eid:{}", static_cast<unsigned>(eid));
+}
+
 void UpdateManager::createMessageRegistry(
     mctp_eid_t eid, const FirmwareDeviceIDRecord& fwDeviceIDRecord,
     size_t compIndex, const std::string& messageID,
@@ -939,23 +956,17 @@ void UpdateManager::createFirmwareDownloadTimeoutMessage(
          .componentSize = componentSize});
 }
 
-void UpdateManager::handleDuplicateDescriptorMatch(
-    mctp_eid_t eid, const FirmwareDeviceIDRecord& fwDeviceIDRecord)
+void UpdateManager::handleDuplicateDescriptorMatch(mctp_eid_t eid)
 {
-    const std::string messageError =
-        "Multiple Firmware Device ID Records in the package match this"
-        " device";
-    const std::string resolution =
-        "Ensure every Firmware Device ID Record in the package is unique"
-        " so the correct firmware version is installed";
-    const auto& applicableComponents =
-        std::get<ApplicableComponents>(fwDeviceIDRecord);
-    for (size_t compIdx = 0; compIdx < applicableComponents.size(); ++compIdx)
+    // Association can be exercised without package metadata. Supplemental
+    // reporting must not turn that into a null-parser failure.
+    if (!parser)
     {
-        createMessageRegistryResourceErrors(
-            eid, fwDeviceIDRecord, compIdx, resourceErrorDetected, messageError,
-            resolution, /*overrideSeverity=*/true);
+        return;
     }
+    logFirmwareUpdateMessage(
+        NvidiaUpdateMessage::firmwarePackageDuplicateDeviceMatch,
+        {.packageVersion = parser->pkgVersion, .device = getDeviceName(eid)});
 }
 
 std::string UpdateManager::processPackageDataDefer(
@@ -1785,6 +1796,7 @@ DeviceUpdaterInfos UpdateManager::associatePkgToDevices(
     // already been associated so progress accounting (totalNumComponentUpdates)
     // stays consistent with the single DeviceUpdater created per EID.
     std::set<mctp_eid_t> matchedEids;
+    std::set<mctp_eid_t> reportedDuplicateEids;
     for (size_t index = 0; index < inFwDeviceIDRecords.size(); ++index)
     {
         const auto& deviceIDDescriptors =
@@ -1803,8 +1815,19 @@ DeviceUpdaterInfos UpdateManager::associatePkgToDevices(
                         warning(
                             "Multiple package records match EID={EID}; using first match per spec and ignoring record at index {INDEX}",
                             "EID", eid, "INDEX", index);
-                        handleDuplicateDescriptorMatch(
-                            eid, inFwDeviceIDRecords[index]);
+                        // Report once per device selected for update,
+                        // including any explicit Targets filtering.
+                        const auto selected =
+                            std::find_if(deviceUpdaterInfos.begin(),
+                                         deviceUpdaterInfos.end(),
+                                         [eid](const auto& updater) {
+                                             return updater.first == eid;
+                                         });
+                        if (selected != deviceUpdaterInfos.end() &&
+                            reportedDuplicateEids.insert(eid).second)
+                        {
+                            handleDuplicateDescriptorMatch(eid);
+                        }
                     }
                     continue;
                 }

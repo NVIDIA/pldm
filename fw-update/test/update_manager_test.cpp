@@ -2299,6 +2299,125 @@ TEST_F(UpdateManagerTest, updateComponentUsesComponentOnlyMessages)
     }
 }
 
+TEST_F(UpdateManagerTest, duplicateMatchesReportOnlySelectedTarget)
+{
+    UpdateManager updateManager(event, reqHandler, instanceIdDb, descriptorMap,
+                                componentInfoMap, componentNameMap, true,
+                                nullptr);
+    updateManager.targetNameCallback = [](mctp_eid_t eid) {
+        return eid == 7 ? std::string("ERoT_GPU_0") : std::string{};
+    };
+    ASSERT_EQ(processPackageStream(updateManager, "./test_pkg"), 0);
+    ASSERT_NE(updateManager.parser, nullptr);
+    // The on-disk test package has one image. Add a second metadata entry
+    // so the ignored record can name a different, valid component index.
+    class TwoComponentParser : public PackageParser
+    {
+      public:
+        explicit TwoComponentParser(const PackageParser& source) :
+            PackageParser(1, source.pkgVersion, 8, 1)
+        {
+            componentImageInfos = source.getComponentImageInfos();
+            componentImageInfos.push_back(componentImageInfos.front());
+            std::get<static_cast<size_t>(
+                ComponentImageInfoPos::CompIdentifierPos)>(
+                componentImageInfos.back()) ^= 1;
+            fwDeviceIDRecords = source.getFwDeviceIDRecords();
+            std::get<ApplicableComponents>(fwDeviceIDRecords.front()) = {0, 1};
+        }
+    };
+    updateManager.parser =
+        std::make_unique<TwoComponentParser>(*updateManager.parser);
+    auto first = updateManager.parser->getFwDeviceIDRecords().front();
+    const auto& images = updateManager.parser->getComponentImageInfos();
+    const auto& applicable = std::get<ApplicableComponents>(first);
+    ASSERT_GE(applicable.size(), 2U);
+    const auto imageIndex = applicable.front();
+    const auto identifier =
+        std::get<static_cast<size_t>(ComponentImageInfoPos::CompIdentifierPos)>(
+            images[imageIndex]);
+    componentNameMap = {{7, {{identifier, "ComponentA"}}}};
+    auto duplicate = first;
+    // The ignored record must not determine the target named in the message.
+    std::get<ApplicableComponents>(duplicate) = {applicable.back()};
+    const DescriptorMap devices{{7, std::get<Descriptors>(first)}};
+    const ComponentTargetList selectedTargets{{7, {identifier}}};
+    const std::vector<sdbusplus::object_path> targets{
+        sdbusplus::object_path{"/xyz/openbmc_project/software/ComponentA"}};
+
+    auto& connection =
+        pldm::utils::RecordingAsioConnectionProvider::getAsioConnection();
+    connection->reset();
+    FirmwareDeviceIDRecords selectedRecords;
+    TotalComponentUpdates count = 0;
+    const auto updaters = updateManager.associatePkgToDevices(
+        {first, duplicate}, devices, images, selectedTargets, targets,
+        selectedRecords, count);
+
+    EXPECT_EQ(updaters, (DeviceUpdaterInfos{{7, 0}}));
+    ASSERT_EQ(selectedRecords.size(), 1U);
+    EXPECT_EQ(std::get<ApplicableComponents>(selectedRecords.front()),
+              (ApplicableComponents{imageIndex}));
+    EXPECT_EQ(count, 1U);
+    ASSERT_EQ(connection->loggingCalls.size(), 1U);
+    const auto& call = connection->loggingCalls.front();
+    EXPECT_EQ(call.messageId,
+              "NvidiaUpdate.1.4.FirmwarePackageDuplicateDeviceMatch");
+    EXPECT_EQ(call.severity,
+              "xyz.openbmc_project.Logging.Entry.Level.Informational");
+    EXPECT_EQ(call.additionalData.at("REDFISH_MESSAGE_ARGS"),
+              updateManager.parser->pkgVersion + ",ERoT_GPU_0");
+    EXPECT_EQ(call.additionalData.at("namespace"), "FWUpdate");
+    EXPECT_NE(call.additionalData
+                  .at("xyz.openbmc_project.Logging.Entry.Resolution")
+                  .find("No action is required"),
+              std::string::npos);
+
+    // Several components and duplicate records still produce one device log.
+    connection->reset();
+    selectedRecords.clear();
+    count = 0;
+    updateManager.associatePkgToDevices({first, duplicate, duplicate}, devices,
+                                        images, {}, {}, selectedRecords, count);
+    EXPECT_EQ(count, 2U);
+    ASSERT_EQ(connection->loggingCalls.size(), 1U);
+    EXPECT_EQ(connection->loggingCalls.front().messageId,
+              "NvidiaUpdate.1.4.FirmwarePackageDuplicateDeviceMatch");
+    EXPECT_EQ(connection->loggingCalls.front().additionalData.at(
+                  "REDFISH_MESSAGE_ARGS"),
+              updateManager.parser->pkgVersion + ",ERoT_GPU_0");
+
+    // Both discovered endpoints match both records. Switching Targets must
+    // select one eligible endpoint and suppress the other endpoint's log.
+    const DescriptorMap discoveredDevices{{7, std::get<Descriptors>(first)},
+                                          {8, std::get<Descriptors>(first)}};
+    updateManager.targetNameCallback = [](mctp_eid_t eid) {
+        return eid == 7 ? std::string("ERoT_GPU_0") : std::string("ERoT_GPU_1");
+    };
+    for (const mctp_eid_t selectedEid : {7, 8})
+    {
+        SCOPED_TRACE(static_cast<unsigned>(selectedEid));
+        connection->reset();
+        selectedRecords.clear();
+        count = 0;
+        const auto selectedUpdaters = updateManager.associatePkgToDevices(
+            {first, duplicate}, discoveredDevices, images,
+            {{selectedEid, {identifier}}}, targets, selectedRecords, count);
+        EXPECT_EQ(selectedUpdaters, (DeviceUpdaterInfos{{selectedEid, 0}}));
+        ASSERT_EQ(selectedRecords.size(), 1U);
+        EXPECT_EQ(std::get<ApplicableComponents>(selectedRecords.front()),
+                  (ApplicableComponents{imageIndex}));
+        EXPECT_EQ(count, 1U);
+        ASSERT_EQ(connection->loggingCalls.size(), 1U);
+        const auto& selectedCall = connection->loggingCalls.front();
+        EXPECT_EQ(selectedCall.messageId,
+                  "NvidiaUpdate.1.4.FirmwarePackageDuplicateDeviceMatch");
+        EXPECT_EQ(selectedCall.additionalData.at("REDFISH_MESSAGE_ARGS"),
+                  updateManager.parser->pkgVersion + "," +
+                      (selectedEid == 7 ? "ERoT_GPU_0" : "ERoT_GPU_1"));
+    }
+}
+
 TEST_F(UpdateManagerTest, transferFailuresUseComponentOnlyMessages)
 {
     UpdateManager updateManager(event, reqHandler, instanceIdDb, descriptorMap,
@@ -3960,4 +4079,17 @@ TEST_F(UpdateManagerTest, updatePackageCompletionReportsNoMatchingDevices)
         });
     EXPECT_TRUE(reported);
 #endif
+}
+
+TEST_F(UpdateManagerTest, diagnosticDeviceNameUsesEntityManagerTarget)
+{
+    UpdateManager updateManager(event, reqHandler, instanceIdDb, descriptorMap,
+                                componentInfoMap, componentNameMap, true,
+                                nullptr);
+    EXPECT_EQ(updateManager.getDeviceName(7), "eid:7");
+    updateManager.targetNameCallback = [](mctp_eid_t eid) {
+        return eid == 7 ? std::string("ERoT_GPU_0") : std::string{};
+    };
+    EXPECT_EQ(updateManager.getDeviceName(7), "ERoT_GPU_0");
+    EXPECT_EQ(updateManager.getDeviceName(8), "eid:8");
 }

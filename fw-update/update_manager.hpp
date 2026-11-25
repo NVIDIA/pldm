@@ -154,6 +154,10 @@ class UpdateManagerBase
     {
         return {};
     }
+    /** @brief Entity-manager MCTP target name, or an EID diagnostic fallback.
+     */
+    virtual std::string getDeviceName(mctp_eid_t eid) const;
+
     virtual void createMessageRegistry(
         mctp_eid_t /*eid*/, const FirmwareDeviceIDRecord& /*fwDeviceIDRecord*/,
         size_t /*compIndex*/, const std::string& /*messageID*/,
@@ -430,6 +434,8 @@ class UpdateManager : public UpdateManagerBase
         const std::string& messageError, const std::string& resolution,
         bool overrideSeverity = false) override;
 
+    std::string getDeviceName(mctp_eid_t eid) const override;
+
     /** @brief Report an UpdateComponent compatibility rejection. */
     void createUpdateComponentResponseMessage(
         mctp_eid_t eid, const FirmwareDeviceIDRecord& fwDeviceIDRecord,
@@ -452,20 +458,13 @@ class UpdateManager : public UpdateManagerBase
         size_t compIndex, uint32_t bytesTransferred,
         uint32_t componentSize) override;
 
-    /** @brief Emit an Info-severity ResourceErrorsDetected entry per
-     *         applicable component when multiple package records match
-     *         the same device.
+    /** @brief Emit an informational duplicate-match entry.
      *
-     *  The first matching record is used for the update; this records the
-     *  duplicate in Redfish for visibility/audit without flagging it as a
-     *  failure.
+     *  The first matching record is used for the update.
      *
      *  @param[in] eid - Remote MCTP Endpoint ID
-     *  @param[in] fwDeviceIDRecord - duplicate (skipped) firmware device ID
-     *                                record
      */
-    void handleDuplicateDescriptorMatch(
-        mctp_eid_t eid, const FirmwareDeviceIDRecord& fwDeviceIDRecord);
+    void handleDuplicateDescriptorMatch(mctp_eid_t eid);
 
     /** @brief Generate a unique software ID based on current timestamp
      */
