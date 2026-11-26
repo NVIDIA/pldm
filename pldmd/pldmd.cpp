@@ -326,13 +326,28 @@ int main(int argc, char** argv)
     platformManager->getTerminusManager().loadStaticTerminusConfig(
         PLDM_STATIC_CONFIG_JSON);
 
+#ifdef ENABLE_NST
+    // Before the TAL namespace init: the NST participant object is on the
+    // bus from here (Stopped, Reason LibraryNotReady), never invisible
+    // to the object mapper. A failure is logged; startNstReadout() below
+    // tries once more.
+    try
+    {
+        platformManager->publishNstParticipant();
+    }
+    catch (const std::exception& e)
+    {
+        error("NST: participant object not published: {ERR}", "ERR", e.what());
+    }
+#endif
     // Initializing telemetry for pldmd
     pldm::shmem_utils::SharedMemoryManager::initTALNamespace();
 #ifdef ENABLE_NST
     // After namespaceInit: the NST module keeps only a subscription made
-    // once it exists. Devices are replayed on subscription. A failure here
-    // (the D-Bus manager or the poster could not be created) leaves pldmd
-    // running without the read-out objects: no streaming, pldmd unaffected.
+    // once it exists. Devices and the participant read-out are replayed on
+    // subscription. A failure here (the D-Bus manager or the poster could
+    // not be created) leaves pldmd running without the read-out objects:
+    // no streaming, pldmd unaffected.
     try
     {
         platformManager->startNstReadout();

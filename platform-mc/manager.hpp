@@ -28,6 +28,7 @@
 #include "sensor_manager.hpp"
 #include "terminus_manager.hpp"
 #ifdef ENABLE_NST
+#include "nst_participant.hpp"
 #include "nst_readout.hpp"
 #endif
 
@@ -485,15 +486,38 @@ class Manager : public pldm::MctpDiscoveryHandlerIntf
      *         the module drops a subscription made before it. A read-out
      *         whose identity (a terminus position text, "CPU_<n>") no
      *         terminus carries is refused; the callback runs on the event
-     *         loop through nst::loopPost().
+     *         loop through nst::loopPost(). Throws when the objects or the
+     *         loop poster cannot be created; the caller goes on without the
+     *         read-out.
      */
     void startNstReadout()
+    {
+        if (nstReadoutStarted)
+        {
+            return;
+        }
+        nstReadoutStarted = true;
+        publishNstParticipant();
+        nstReadout->subscribe();
+        nstParticipant->subscribe();
+    }
+
+    /** @brief Put the NST participant object on the bus now, before the
+     *         TAL namespace init creates the module: State Stopped,
+     *         Reason LibraryNotReady. A participant is never
+     *         invisible to the object mapper.
+     *         Creates the read-out publisher too, unsubscribed: it owns the
+     *         ObjectManager that covers the participant path. Both exist
+     *         after it or, when it throws, neither. Idempotent;
+     *         startNstReadout calls it and then subscribes both.
+     */
+    void publishNstParticipant()
     {
         if (nstReadout)
         {
             return;
         }
-        nstReadout = std::make_unique<nst::ReadoutPublisher>(
+        auto readout = std::make_unique<nst::ReadoutPublisher>(
             pldm::utils::DBusHandler::getBus(),
             [this](std::string_view identity) -> std::optional<std::string> {
                 for (const auto& [tid, terminus] : termini)
@@ -508,7 +532,14 @@ class Manager : public pldm::MctpDiscoveryHandlerIntf
                 }
                 return std::nullopt;
             });
-        nstReadout->subscribe();
+        // The participant object (com.nvidia.Telemetry.Nst.Participant):
+        // the module's lifecycle read-out at
+        // /xyz/openbmc_project/telemetry/nst/participant, Role Producer.
+        // After the read-out publisher: its ObjectManager covers this path.
+        auto participant = std::make_unique<nst::ParticipantPublisher>(
+            pldm::utils::DBusHandler::getBus());
+        nstReadout = std::move(readout);
+        nstParticipant = std::move(participant);
     }
 #endif
 
@@ -526,6 +557,10 @@ class Manager : public pldm::MctpDiscoveryHandlerIntf
     /** @brief The NST read-out objects. Declared last, so destroyed first:
      *         the objects go before the termini they describe. */
     std::unique_ptr<nst::ReadoutPublisher> nstReadout;
+    /** @brief The NST participant object; after nstReadout (its
+     *         ObjectManager), destroyed before it. */
+    std::unique_ptr<nst::ParticipantPublisher> nstParticipant;
+    bool nstReadoutStarted = false;
 #endif
 };
 } // namespace platform_mc
