@@ -20,6 +20,9 @@
 
 #include "common/utils.hpp"
 #include "smbios_mdr.hpp"
+#ifdef ENABLE_NST
+#include "nst_rule.hpp"
+#endif
 
 #include <endian.h>
 
@@ -371,7 +374,8 @@ static bool callNvidiaInfoCreateInfo(const std::string& jsonPayload,
 }
 
 bool handleInventoryEvent(const std::string& terminusName,
-                          const uint8_t* eventData, size_t eventDataSize)
+                          const uint8_t* eventData, size_t eventDataSize,
+                          [[maybe_unused]] std::string_view identity)
 {
     // Parse the 4-byte OEM header: [formatVersion][formatType][payloadSize(2B
     // LE)]
@@ -411,6 +415,13 @@ bool handleInventoryEvent(const std::string& terminusName,
 
     // SatMC sends plain UTF-8 JSON text (output of cJSON_Print()) directly.
     std::string jsonText(reinterpret_cast<const char*>(payload), payloadSize);
+
+#ifdef ENABLE_NST
+    // The CPU's Model and SerialNumber live only in this event: hand them
+    // to the NST module for the device this terminus streams as.
+    // Independent of nvidiainfo being reachable below.
+    platform_mc::nst::describeCpu(identity, jsonText);
+#endif
 
     std::optional<int32_t> moduleIdx =
         processorModuleIndexFromTerminus(terminusName);

@@ -15,6 +15,7 @@
 #include <fstream>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <gmock/gmock.h>
@@ -36,6 +37,15 @@ constexpr const char* testDefaultFile =
 #define PLDM_EVENT_DIR testPldmEventDir
 #define inventoryDir testInventoryDir
 #define defaultFile testDefaultFile
+#ifdef ENABLE_NST
+// oem_events.cpp hands the CPU's Model and SerialNumber to the NST rule
+// (describeCpu). This binary compiles oem_events.cpp on its own, so
+// the rule is a no-op here: what it does with the detail is nst_rule_test's.
+namespace pldm::platform_mc::nst
+{
+void describeCpu(std::string_view, std::string_view) noexcept {}
+} // namespace pldm::platform_mc::nst
+#endif
 #include "../oem_events.cpp" // NOLINT(bugprone-suspicious-include)
 #include "../smbios_mdr.cpp" // NOLINT(bugprone-suspicious-include)
 #undef defaultFile

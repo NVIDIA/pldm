@@ -54,6 +54,17 @@ class NumericEffecter;
  * thread never touches pldmd state. The write is the one Redfish uses.
  * ~NumericEffecter() withdraws the knob.
  *
+ * Device detail: the CPU's Model and
+ * SerialNumber exist on this platform only inside the OEM inventory event
+ * 0xF3 the CPU sends after every pldmd start (the JSON pldmd forwards to
+ * nvidiainfo, which publishes them for Redfish). pldmd hands the two fields
+ * to the module from that event handler through describeDevice, with the
+ * serial written exactly as Redfish shows it, so a listener matches the NST
+ * device to its Redfish Processor by DeviceDetail.id alone. No D-Bus read.
+ *
+ * This file holds the rules (which sensor is which catalog row, which
+ * effecter is the knob, how a completion code is reported), the knob
+ * bridge and the detail hand-over; nothing here keeps state.
  */
 namespace pldm::platform_mc::nst
 {
@@ -104,5 +115,30 @@ tal::nst::KnobApply makeCpuPowerApply(std::weak_ptr<NumericEffecter> effecter);
  *  purpose: the library's thread may still post through it during static
  *  destruction at exit. */
 tal::nst::LoopPost loopPost();
+
+/** The Redfish form of the CPU serial from the inventory event JSON: four
+ *  8-digit hex words joined by hyphens become one 32-digit upper-case hex
+ *  string with the word order reversed and every word byte-swapped (SMBIOS
+ *  Type 4 order), the same rule nvidiainfo applies before it publishes the
+ *  Asset SerialNumber Redfish serves. Any other shape is returned as is. */
+std::string redfishCpuSerial(std::string_view serial);
+
+/** The device detail of a CPU as the inventory event carries it. */
+struct CpuDetail
+{
+    std::string model;  /**< Processor[0].Model, e.g. "Vera" */
+    std::string serial; /**< Processor[0].SerialNumber in Redfish form */
+};
+
+/** Model and serial from the 0xF3 inventory JSON (Processor[0]); nullopt
+ *  when the text is not JSON or has no processor entry; a missing field is
+ *  left empty (the module keeps its current value for an empty field). */
+std::optional<CpuDetail> cpuDetailFromInventoryJson(std::string_view json);
+
+/** Hand the CPU's detail to the module: DeviceDetail.id and serial_number
+ *  are the Redfish SerialNumber, model_name the Model. identity is the
+ *  terminus MCTP UUID the records carry; nothing happens when it is empty
+ *  or the JSON yields no detail. Never throws. */
+void describeCpu(std::string_view identity, std::string_view json) noexcept;
 
 } // namespace pldm::platform_mc::nst

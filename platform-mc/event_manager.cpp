@@ -198,6 +198,7 @@ int EventManager::handlePlatformEvent(
             "TID", tid, "SIZE", eventDataSize);
 
         std::string terminusName = DEFAULT_TERMINUS_NAME;
+        std::string_view identity; // the terminus MCTP UUID (NST identity)
         auto terminusIt = termini.find(tid);
         if (terminusIt != termini.end() && terminusIt->second)
         {
@@ -206,10 +207,11 @@ int EventManager::handlePlatformEvent(
             {
                 terminusName = std::string(name.value());
             }
+            identity = terminusIt->second->getMctpUuid();
         }
 
         if (!oem_events::handleInventoryEvent(terminusName, eventData,
-                                              eventDataSize))
+                                              eventDataSize, identity))
         {
             lg2::error("Failed to handle 0xF3 event from tid={TID}", "TID",
                        tid);
