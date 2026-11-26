@@ -146,6 +146,23 @@ class Terminus
     void removeModifiedPdrObjects(
         const std::vector<std::vector<uint8_t>>& modifiedPdrs);
 
+    /** @brief Drop the numeric sensor objects of one PLDM sensor id (both
+     *         the standard and the OEM energy-count sensor live in
+     *         numericSensors). Their destructors withdraw any NST
+     *         registration (~NumericSensor()).
+     *
+     *  @param[in] id - PLDM sensor id
+     */
+    void removeNumericSensorObjects(SensorID id);
+
+    /** @brief Drop the numeric effecter object of one PLDM effecter id. Its
+     *         destructor withdraws any NST knob registration
+     *         (~NumericEffecter()).
+     *
+     *  @param[in] id - PLDM effecter id
+     */
+    void removeNumericEffecterObjects(EffecterID id);
+
     /** @brief Whether a MODIFIED PDR maps 1:1 to a single sensor/effecter
      *         object and can therefore be replaced incrementally (vs needing a
      *         full rebuild). True for numeric/state sensor & effecter PDRs and
@@ -491,6 +508,19 @@ class Terminus
         return uuid;
     }
 
+    /** @brief The MCTP endpoint UUID mctpd reported for this terminus, set
+     *         by the terminus manager at creation. Kept apart from `uuid`,
+     *         which the GetTerminusUID answer may replace. The NST module
+     *         identifies the device by this value (DGXOPENBMC-30949). */
+    void setMctpUuid(const UUID& value)
+    {
+        mctpUuid = value;
+    }
+    const UUID& getMctpUuid() const
+    {
+        return mctpUuid;
+    }
+
     /** @brief The setter to set terminus's name; also registered with
      *         InventoryManager. */
     void setTerminusName(const std::string& tName)
@@ -692,6 +722,7 @@ class Terminus
     std::bitset<64> supportedTypes;
 
     UUID uuid;
+    UUID mctpUuid;
 
     /** @brief Terminus name from configuration */
     std::string terminusName;

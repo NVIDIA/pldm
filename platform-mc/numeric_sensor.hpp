@@ -37,6 +37,13 @@
 #include <xyz/openbmc_project/State/Decorator/Availability/server.hpp>
 #include <xyz/openbmc_project/State/Decorator/OperationalStatus/server.hpp>
 
+#ifdef ENABLE_NST
+namespace tal::nst
+{
+struct Definition; // nvidia-tal nst/types.hpp: a generated constant
+} // namespace tal::nst
+#endif
+
 namespace pldm
 {
 namespace platform_mc
@@ -324,10 +331,44 @@ class NumericSensor
     /** @brief  The time of sensor update interval in usec */
     uint64_t updateTime;
 
+#ifdef ENABLE_NST
+    /** @brief The two static NST facts of this sensor's value (nvidia-tal
+     *         producer contract v3, lib/nst/README.md): the generated
+     *         catalogue constant it is (null: not streamed) and the identity
+     *         of the device it belongs to (the terminus MCTP endpoint UUID).
+     *         Both ride on every record updateReading() hands to nvidia-tal;
+     *         the module registers the value at its first sight and owns
+     *         the lifecycle. The identity is COPIED here once: termini[tid]
+     *         is replaced on a re-add and a polling coroutine may hold this
+     *         sensor past its Terminus, so a view into the Terminus could
+     *         dangle; the destructor flushes the batch before this buffer
+     *         goes. */
+    const tal::nst::Definition* nstDefinition = nullptr;
+    std::string nstIdentity;
+
+    /** @brief Set once at creation by the Terminus. */
+    void setNstFacts(const tal::nst::Definition* definition,
+                     const std::string& identity)
+    {
+        nstDefinition = definition;
+        // No row, no NST value: carry no identity either (the module takes
+        // its legacy path on a null definition), and skip the 36-byte copy
+        // for the many sensors that are not streamed.
+        nstIdentity = definition != nullptr ? identity : std::string{};
+    }
+#endif
+
     /** @brief  getter of sensorName */
     std::string getSensorName()
     {
         return sensorName;
+    }
+
+    /** @brief  the D-Bus interface this sensor hands its reading to
+     *          nvidia-tal under (Sensor.Value, or the metric interface) */
+    std::string telemetryInterface() const
+    {
+        return useMetricInterface ? metricIntf->interface : valueIntf->interface;
     }
 
     /** @brief whether the sensor is still associated with the default

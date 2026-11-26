@@ -21,6 +21,7 @@
 
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace pldm
@@ -66,13 +67,24 @@ class SharedMemoryManager
      *
      *  Timestamp is left at 0 here and stamped uniformly at flush time so
      *  all records from a single poll cycle share the same timestamp.
+     *
+     *  The two trailing parameters are the NST producer contract v3 facts
+     *  (nvidia-tal lib/nst/README.md): the generated catalog constant the
+     *  value is (null: not an NST value) and the identity of the device it
+     *  belongs to (the MCTP endpoint UUID text; empty: not discovered yet).
+     *  `identity` is a view: the buffer it points into must outlive the
+     *  next updateAggregateTelemetryOnTAL() (the caller flushes before it
+     *  destroys or reassigns that buffer). Callers that pass neither get
+     *  today's record.
      */
     static void cacheTALData(
         const std::string& objPath, const std::string& iface,
         const std::string& prop, const std::vector<uint8_t>& smbusData,
         const nv::sensor_aggregation::DbusVariantType& propValue,
         const std::string& associatedEntity = {},
-        TalRC rc = TalRC::TelemetryAvailable);
+        TalRC rc = TalRC::TelemetryAvailable,
+        const tal::nst::Definition* definition = nullptr,
+        std::string_view identity = {});
 
     /** @brief Stamp queued records with the current steady-clock ms,
      *         hand them off to TAL as a single batch, and clear the buffer.
@@ -84,6 +96,12 @@ class SharedMemoryManager
     static size_t pendingCount()
     {
         return telemetryData.size();
+    }
+
+    /** @brief The records queued since the last flush (tests). */
+    static const std::vector<tal::TelemetryData>& pending()
+    {
+        return telemetryData;
     }
 
   private:

@@ -46,6 +46,10 @@ dep_src_files += [
     '../../fw-update/systemd_interface.cpp',
 ]
 
+if nst_enabled
+    dep_src_files += ['../nst_rule.cpp']
+endif
+
 dep_src_headers = ['../../requester', '../../oem/nvidia', '../../pldmd']
 
 test_cpp_args = ['-DOEM_NVIDIA']
@@ -126,6 +130,10 @@ tests = [
     'state_set_test',
     'oem_events_test',
 ]
+
+if nst_enabled
+    tests += ['nst_rule_test']
+endif
 
 private_tests = ['oem_events_private_test', 'pcie_port_info_private_test']
 

@@ -629,6 +629,9 @@ exec::task<int> TerminusManager::initMctpTerminus(const MctpInfo& mctpInfo)
     }
 
     termini[tid] = std::make_shared<Terminus>(tid, supportedTypes, uuid, *this);
+    // The endpoint UUID as mctpd reported it, before GetTerminusUID may have
+    // replaced `uuid`; the NST module keys the device on this.
+    termini[tid]->setMctpUuid(std::get<1>(mctpInfo));
 
     applyTerminusConfig(tid, eid);
 
