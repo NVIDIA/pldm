@@ -27,6 +27,9 @@
 #include "requester/mctp_endpoint_discovery.hpp"
 #include "sensor_manager.hpp"
 #include "terminus_manager.hpp"
+#ifdef ENABLE_NST
+#include "nst_readout.hpp"
+#endif
 
 namespace pldm
 {
@@ -474,6 +477,40 @@ class Manager : public pldm::MctpDiscoveryHandlerIntf
         return terminusManager;
     }
 
+#ifdef ENABLE_NST
+    /** @brief Publish the NST read-out of every device pldmd registered
+     *         (one com.nvidia.Telemetry.Nst.Device object each
+     *         under /xyz/openbmc_project/telemetry/nst/devices/). Call
+     *         once, after SharedMemoryManager::initTALNamespace:
+     *         the module drops a subscription made before it. A read-out
+     *         whose identity (the terminus MCTP UUID) no terminus carries is
+     *         refused; the callback runs on the event loop through
+     *         nst::loopPost().
+     */
+    void startNstReadout()
+    {
+        if (nstReadout)
+        {
+            return;
+        }
+        nstReadout = std::make_unique<nst::ReadoutPublisher>(
+            pldm::utils::DBusHandler::getBus(),
+            [this](std::string_view identity) -> std::optional<std::string> {
+                for (const auto& [tid, terminus] : termini)
+                {
+                    if (terminus && terminus->getMctpUuid() == identity)
+                    {
+                        const auto name = terminus->getTerminusName();
+                        return name ? std::string(*name)
+                                    : "TID " + std::to_string(tid);
+                    }
+                }
+                return std::nullopt;
+            });
+        nstReadout->subscribe();
+    }
+#endif
+
   private:
     /** @brief List of discovered termini */
     std::map<tid_t, std::shared_ptr<Terminus>> termini{};
@@ -484,6 +521,11 @@ class Manager : public pldm::MctpDiscoveryHandlerIntf
     SensorManager sensorManager;
     EventManager eventManager;
     [[maybe_unused]] bool verbose;
+#ifdef ENABLE_NST
+    /** @brief The NST read-out objects. Declared last, so destroyed first:
+     *         the objects go before the termini they describe. */
+    std::unique_ptr<nst::ReadoutPublisher> nstReadout;
+#endif
 };
 } // namespace platform_mc
 } // namespace pldm

@@ -39,7 +39,7 @@ dep_src_files += [
 ]
 
 if nst_enabled
-    dep_src_files += ['../nst_rule.cpp']
+    dep_src_files += ['../nst_rule.cpp', '../nst_readout.cpp']
 endif
 
 dep_src_headers = ['../../requester', '../../oem/nvidia']
@@ -64,7 +64,7 @@ tests = [
 ]
 
 if nst_enabled
-    tests += ['nst_rule_test']
+    tests += ['nst_rule_test', 'nst_readout_test']
 endif
 
 openssl = dependency('openssl', required: true)

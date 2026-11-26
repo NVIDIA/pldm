@@ -1,0 +1,184 @@
+/*
+ * SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION &
+ * AFFILIATES. All rights reserved. SPDX-License-Identifier: Apache-2.0
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+/**
+ * The NST read-out publisher (platform-mc/nst_readout.hpp) against a fake
+ * tal::nst::DeviceReadout: the object path rule, the object and its
+ * properties on the first callback, the coalesced update, the removal, and
+ * the refusal of an identity no terminus carries. The module is not
+ * involved: the test hands the read-out to apply() as the module's callback
+ * would, on this thread.
+ */
+#include "platform-mc/nst_readout.hpp"
+
+#include <sdbusplus/bus.hpp>
+
+#include <optional>
+#include <string>
+#include <string_view>
+#include <tuple>
+#include <vector>
+
+#include <gtest/gtest.h>
+
+using namespace pldm::platform_mc::nst;
+
+namespace
+{
+
+constexpr auto kIdentity = "c0c0c0c0-0000-4000-8000-000000000001";
+constexpr auto kOtherIdentity = "c0c0c0c0-0000-4000-8000-000000000002";
+constexpr auto kUrn = "00001648-0000-8000-8000-0123456789ab";
+constexpr auto kPath =
+    "/xyz/openbmc_project/telemetry/nst/devices/00001648_0000_8000_8000_0123456789ab";
+
+tal::nst::DeviceReadout cpuReadout()
+{
+    tal::nst::DeviceReadout r;
+    r.identity = kIdentity;
+    r.schemaId = 0x1648;
+    r.deviceUuidv8 = kUrn;
+    r.deviceId = "0100000081C1187800000014C0810508";
+    r.serialNumber = "0100000081C1187800000014C0810508";
+    r.catalogueRevision = "r12"; // carried by the read-out, not published
+    r.sensorIds = {1, 2, 3};
+    r.knobs = {{"CPUPower", 0xFFFFFFFFu}};
+    return r;
+}
+
+struct NstReadoutTest : testing::Test
+{
+    NstReadoutTest() :
+        bus(sdbusplus::bus::new_default()),
+        publisher(bus, [](std::string_view identity) {
+            return identity == kIdentity
+                       ? std::optional<std::string>("ProcessorModule_0")
+                       : std::nullopt;
+        })
+    {}
+
+    sdbusplus::bus_t bus;
+    ReadoutPublisher publisher;
+};
+
+} // namespace
+
+TEST(NstReadoutPath, DevicesPathFromTheUrnWithUnderscores)
+{
+    EXPECT_EQ(kPath, readoutObjectPath(kUrn));
+    EXPECT_EQ("/xyz/openbmc_project/telemetry/nst/devices/a_b_c",
+              readoutObjectPath("a-b.c"));
+    EXPECT_TRUE(readoutObjectPath("").empty());
+}
+
+TEST_F(NstReadoutTest, FirstCallbackCreatesTheObjectWithEveryProperty)
+{
+    const auto change = publisher.apply(cpuReadout(), false);
+    EXPECT_EQ(ReadoutChange::Kind::Created, change.kind);
+    EXPECT_TRUE(change.changed.empty());
+    ASSERT_EQ(1u, publisher.size());
+
+    const auto* entry = publisher.find(kIdentity);
+    ASSERT_NE(nullptr, entry);
+    EXPECT_EQ(kIdentity, entry->identity);
+    EXPECT_EQ(kPath, entry->path);
+    ASSERT_NE(nullptr, entry->object);
+    const auto& object = *entry->object;
+    EXPECT_EQ(0x1648u, object.schemaId());
+    EXPECT_EQ(kUrn, object.deviceUUIDv8());
+    EXPECT_EQ("0100000081C1187800000014C0810508", object.deviceId());
+    EXPECT_EQ((std::vector<int32_t>{1, 2, 3}), object.sensorIds());
+    const std::vector<std::tuple<std::string, uint32_t>> knobs{
+        {"CPUPower", 0xFFFFFFFFu}};
+    EXPECT_EQ(knobs, object.knobs());
+}
+
+TEST_F(NstReadoutTest, UpdateKeepsTheObjectAndNamesTheChangedProperties)
+{
+    ASSERT_EQ(ReadoutChange::Kind::Created,
+              publisher.apply(cpuReadout(), false).kind);
+    const auto* before = publisher.find(kIdentity)->object.get();
+
+    auto readout = cpuReadout();
+    readout.serialNumber = "ABCDEF0123456789ABCDEF0123456789";
+    readout.deviceId = readout.serialNumber;
+    readout.sensorIds = {1, 2, 3, 4};
+    const auto change = publisher.apply(readout, false);
+    EXPECT_EQ(ReadoutChange::Kind::Updated, change.kind);
+    EXPECT_EQ((std::vector<std::string>{"DeviceId", "SensorIds"}),
+              change.changed)
+        << "one signal names both; the read-out's serialNumber is not a "
+           "Device property";
+
+    ASSERT_EQ(1u, publisher.size());
+    const auto* entry = publisher.find(kIdentity);
+    ASSERT_NE(nullptr, entry);
+    EXPECT_EQ(before, entry->object.get()) << "the object was recreated";
+    EXPECT_EQ(kPath, entry->path);
+    EXPECT_EQ("ABCDEF0123456789ABCDEF0123456789", entry->object->deviceId());
+    EXPECT_EQ((std::vector<int32_t>{1, 2, 3, 4}), entry->object->sensorIds());
+    EXPECT_EQ(kUrn, entry->object->deviceUUIDv8());
+
+    const auto same = publisher.apply(readout, false);
+    EXPECT_EQ(ReadoutChange::Kind::Unchanged, same.kind);
+    EXPECT_TRUE(same.changed.empty());
+}
+
+TEST_F(NstReadoutTest, RemovedDropsTheObject)
+{
+    ASSERT_EQ(ReadoutChange::Kind::Created,
+              publisher.apply(cpuReadout(), false).kind);
+    EXPECT_EQ(ReadoutChange::Kind::Removed,
+              publisher.apply(cpuReadout(), true).kind);
+    EXPECT_EQ(0u, publisher.size());
+    EXPECT_EQ(nullptr, publisher.find(kIdentity));
+
+    // A second withdrawal, or one for a device never published, is nothing.
+    EXPECT_EQ(ReadoutChange::Kind::Skipped,
+              publisher.apply(cpuReadout(), true).kind);
+    EXPECT_EQ(0u, publisher.size());
+
+    // The device may come back (terminus re-added): published again.
+    EXPECT_EQ(ReadoutChange::Kind::Created,
+              publisher.apply(cpuReadout(), false).kind);
+    EXPECT_EQ(1u, publisher.size());
+}
+
+TEST_F(NstReadoutTest, IdentityOfNoTerminusIsRefusedOnce)
+{
+    auto readout = cpuReadout();
+    readout.identity = kOtherIdentity;
+    EXPECT_EQ(ReadoutChange::Kind::Skipped,
+              publisher.apply(readout, false).kind);
+    EXPECT_EQ(ReadoutChange::Kind::Skipped,
+              publisher.apply(readout, false).kind);
+    EXPECT_EQ(0u, publisher.size());
+    EXPECT_EQ(nullptr, publisher.find(kOtherIdentity));
+    EXPECT_EQ(1u, publisher.skippedIdentities()) << "logged once per identity";
+    EXPECT_EQ(ReadoutChange::Kind::Skipped,
+              publisher.apply(readout, true).kind);
+}
+
+TEST_F(NstReadoutTest, DeviceWithoutUrnIsSkipped)
+{
+    auto readout = cpuReadout();
+    readout.deviceUuidv8.clear();
+    EXPECT_EQ(ReadoutChange::Kind::Skipped,
+              publisher.apply(readout, false).kind);
+    EXPECT_EQ(0u, publisher.size());
+    EXPECT_EQ(0u, publisher.skippedIdentities()) << "the identity is known";
+}
