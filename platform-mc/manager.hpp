@@ -483,9 +483,9 @@ class Manager : public pldm::MctpDiscoveryHandlerIntf
      *         under /xyz/openbmc_project/telemetry/nst/devices/). Call
      *         once, after SharedMemoryManager::initTALNamespace:
      *         the module drops a subscription made before it. A read-out
-     *         whose identity (the terminus MCTP UUID) no terminus carries is
-     *         refused; the callback runs on the event loop through
-     *         nst::loopPost().
+     *         whose identity (a terminus position text, "CPU_<n>") no
+     *         terminus carries is refused; the callback runs on the event
+     *         loop through nst::loopPost().
      */
     void startNstReadout()
     {
@@ -498,7 +498,8 @@ class Manager : public pldm::MctpDiscoveryHandlerIntf
             [this](std::string_view identity) -> std::optional<std::string> {
                 for (const auto& [tid, terminus] : termini)
                 {
-                    if (terminus && terminus->getMctpUuid() == identity)
+                    if (terminus && !identity.empty() &&
+                        terminus->nstIdentity() == identity)
                     {
                         const auto name = terminus->getTerminusName();
                         return name ? std::string(*name)

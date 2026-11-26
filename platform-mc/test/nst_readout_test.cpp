@@ -40,8 +40,8 @@ using namespace pldm::platform_mc::nst;
 namespace
 {
 
-constexpr auto kIdentity = "c0c0c0c0-0000-4000-8000-000000000001";
-constexpr auto kOtherIdentity = "c0c0c0c0-0000-4000-8000-000000000002";
+constexpr auto kIdentity = "CPU_0"; // the position text (19 Nov 2026)
+constexpr auto kOtherIdentity = "CPU_1";
 constexpr auto kUrn = "00001648-0000-8000-8000-0123456789ab";
 constexpr auto kPath =
     "/xyz/openbmc_project/telemetry/nst/devices/00001648_0000_8000_8000_0123456789ab";

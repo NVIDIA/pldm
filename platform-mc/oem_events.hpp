@@ -117,8 +117,9 @@ bool handlePcieTelemetryEvent(const std::string& terminus, uint16_t cpuIndex,
  * @param[in] terminus      Terminus name (e.g., "ProcessorModule_0")
  * @param[in] eventData     Raw event data including the 4-byte OEM header
  * @param[in] eventDataSize Size of eventData in bytes
- * @param[in] identity      The terminus MCTP UUID (its NST identity);
- *                          empty when unknown, then nothing is described
+ * @param[in] identity      The terminus NST identity (its position text,
+ *                          "CPU_<n>"); empty when the terminus has no
+ *                          configured position, then nothing is described
  * @return true on success, false on failure
  */
 bool handleInventoryEvent(const std::string& terminusName,

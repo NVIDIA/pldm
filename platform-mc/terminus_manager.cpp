@@ -461,10 +461,10 @@ exec::task<int> TerminusManager::initMctpTerminus(const MctpInfo& mctpInfo)
     }
 
     termini[tid] = std::make_shared<Terminus>(tid, supportedTypes, uuid, *this);
-    // The endpoint UUID as mctpd reported it, before GetTerminusUID may have
-    // replaced `uuid`; the NST module keys the device on this.
-    termini[tid]->setMctpUuid(std::get<1>(mctpInfo));
 
+    // The NST identity of the terminus is its configured CPU position
+    // (Terminus::nstIdentity()); the configuration match below sets it
+    // before any sensor or effecter object exists.
     // Runtime check: Match EID with configured EID and set terminus config
     auto eidConfigIt = eidToTerminusConfigMap.find(eid);
     if (eidConfigIt != eidToTerminusConfigMap.end())
@@ -479,9 +479,17 @@ exec::task<int> TerminusManager::initMctpTerminus(const MctpInfo& mctpInfo)
         {
             termini[tid]->setCpuIndex(*configuredCpuIndex);
         }
+        // The instance is also the position of the CPU in the tray, which
+        // fixes the NST identity "CPU_<instance>" (Terminus::setCpuPosition);
+        // only a CPU device gives a terminus config.
+        if (inst >= 0 && inst <= std::numeric_limits<uint16_t>::max())
+        {
+            termini[tid]->setCpuPosition(static_cast<uint16_t>(inst));
+        }
         lg2::info(
-            "Matched EID with configuration and set terminus config: TID={TID}, EID={EID}, TERMINUS_NAME={TERMINUS_NAME}",
-            "TID", tid, "EID", eid, "TERMINUS_NAME", configuredTerminusName);
+            "Matched EID with configuration and set terminus config: TID={TID}, EID={EID}, TERMINUS_NAME={TERMINUS_NAME}, NST_IDENTITY={IDENTITY}",
+            "TID", tid, "EID", eid, "TERMINUS_NAME", configuredTerminusName,
+            "IDENTITY", termini[tid]->nstIdentity());
     }
     else
     {

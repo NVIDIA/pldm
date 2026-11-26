@@ -42,6 +42,8 @@
 #include <xyz/openbmc_project/Inventory/Item/NetworkInterface/server.hpp>
 
 #include <coroutine>
+#include <format>
+#include <string_view>
 
 using namespace pldm::pdr;
 
@@ -504,17 +506,35 @@ class Terminus
         return uuid;
     }
 
-    /** @brief The MCTP endpoint UUID mctpd reported for this terminus, set
-     *         by the terminus manager at creation. Kept apart from `uuid`,
-     *         which the GetTerminusUID answer may replace. The NST module
-     *         identifies the device by this value. */
-    void setMctpUuid(const UUID& value)
+    /** @brief The NST identity of this terminus (decided 19 Nov 2026):
+     *         its POSITION in the tray, "CPU_<instance>", where instance is
+     *         the entity-manager Instance of the CPU device the terminus
+     *         configuration assigns to this MCTP EID (setCpuPosition()). It
+     *         is the same number as the Redfish Processors/CPU_<n> resource
+     *         and the processor Socket. The position is fixed by the
+     *         platform configuration, so the text, and the URN device id the
+     *         nvidia-tal NST module hashes from it, is identical on every
+     *         tray, survives reboot, factory reset and firmware update, and
+     *         survives a swap of the module in that position; nsmd keys GPUs
+     *         and SMAs the same way. What identifies the part (serial, model)
+     *         stays in the DeviceDetail (nst::describeCpu), not in the
+     *         identity. Neither the MCTP endpoint UUID nor the CPU index of
+     *         the sensor names (setCpuIndex(): the CPU's place among the
+     *         CPUs of its module, 0 for both CPUs of a tray that has one
+     *         CPU per module) plays any part.
+     *
+     *  Empty until the terminus configuration gave this terminus a position:
+     *  the module reads an empty identity as "no device" (records dropped
+     *  before any lookup, knobs held, detail refused), so a terminus that is
+     *  not a configured CPU position never announces a device. The view
+     *  points into a buffer written by setCpuPosition(), which the terminus
+     *  manager calls while the terminus initializes, before any sensor or
+     *  effecter object exists; a later configuration change is deferred to
+     *  the next pldmd start (TerminusManager::storeTerminusConfig). Sensors
+     *  copy the text anyway (NumericSensor::setNstFacts). */
+    std::string_view nstIdentity() const
     {
-        mctpUuid = value;
-    }
-    const UUID& getMctpUuid() const
-    {
-        return mctpUuid;
+        return nstIdentityText;
     }
 
     /** @brief The setter to set terminus's name */
@@ -545,10 +565,20 @@ class Terminus
         return instance;
     }
 
-    /** @brief The setter to set terminus's CPU index */
+    /** @brief The setter to set terminus's CPU index (its place among the
+     *         CPUs of its module, part of the sensor names; not the NST
+     *         identity, see setCpuPosition()). */
     void setCpuIndex(uint16_t idx)
     {
         cpuIndex = idx;
+    }
+
+    /** @brief Set the position of this terminus in the tray, the
+     *         entity-manager Instance of its CPU device: fixes the NST
+     *         identity text "CPU_<position>" (see nstIdentity()). */
+    void setCpuPosition(uint16_t position)
+    {
+        nstIdentityText = std::format("CPU_{}", position);
     }
 
     /** @brief The getter to get terminus's CPU index */
@@ -617,7 +647,6 @@ class Terminus
     std::bitset<64> supportedTypes;
 
     UUID uuid;
-    UUID mctpUuid;
 
     /** @brief Terminus name from configuration */
     std::string terminusName;
@@ -627,6 +656,10 @@ class Terminus
 
     /** @brief CPU index from configuration */
     std::optional<uint16_t> cpuIndex;
+
+    /** @brief The position text nstIdentity() views ("CPU_<instance>"),
+     *         set by setCpuPosition(); empty without a configured position */
+    std::string nstIdentityText;
 
     std::vector<std::shared_ptr<SensorAuxiliaryNames>>
         sensorAuxiliaryNamesTbl{};

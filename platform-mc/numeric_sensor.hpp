@@ -304,8 +304,9 @@ class NumericSensor
 #ifdef ENABLE_NST
     /** @brief The two static NST facts of this sensor's value (nvidia-tal
      *         producer contract v3, lib/nst/README.md): the generated
-     *         catalogue constant it is (null: not streamed) and the identity
-     *         of the device it belongs to (the terminus MCTP endpoint UUID).
+     *         catalog constant it is (null: not streamed) and the identity
+     *         of the device it belongs to (the terminus position text,
+     *         Terminus::nstIdentity(), "CPU_<n>").
      *         Both ride on every record updateReading() hands to nvidia-tal;
      *         the module registers the value at its first sight and owns
      *         the lifecycle. The identity is COPIED here once: termini[tid]
@@ -318,13 +319,14 @@ class NumericSensor
 
     /** @brief Set once at creation by the Terminus. */
     void setNstFacts(const tal::nst::Definition* definition,
-                     const std::string& identity)
+                     std::string_view identity)
     {
         nstDefinition = definition;
         // No row, no NST value: carry no identity either (the module takes
-        // its legacy path on a null definition), and skip the 36-byte copy
-        // for the many sensors that are not streamed.
-        nstIdentity = definition != nullptr ? identity : std::string{};
+        // its legacy path on a null definition), and skip the copy for the
+        // many sensors that are not streamed.
+        nstIdentity =
+            definition != nullptr ? std::string(identity) : std::string{};
     }
 #endif
 
