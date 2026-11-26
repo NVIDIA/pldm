@@ -648,6 +648,34 @@ NumericSensor::NumericSensor(
 
 NumericSensor::~NumericSensor()
 {
+#ifdef ENABLE_NST
+    // NST producer contract v3: a record queued this cycle may
+    // still view nstIdentity, so the batch goes to nvidia-tal before the
+    // buffer does; then the registration is withdrawn. Without this a
+    // sensor whose PDR went away for good would stay in the NST manifest
+    // until restart. A sensor without a row carried no identity view and
+    // was never registered: nothing to flush or withdraw (a PDR rebuild
+    // destroys hundreds of them). A destructor must not throw: a failed
+    // flush is logged and the sensor goes away without it.
+    if (nstDefinition != nullptr)
+    {
+        try
+        {
+            pldm::shmem_utils::SharedMemoryManager::
+                updateAggregateTelemetryOnTAL();
+        }
+        catch (const std::exception& e)
+        {
+            lg2::error("NST: flush before removing {PATH} failed: {ERR}",
+                       "PATH", path, "ERR", e.what());
+        }
+        if (useMetricInterface ? metricIntf != nullptr : valueIntf != nullptr)
+        {
+            tal::TelemetryAggregator::unregisterTelemetry(
+                path, telemetryInterface(), "Value");
+        }
+    }
+#endif
     // D-Bus interface cleanup in reverse order of creation
     // Ensures proper unregistration of D-Bus objects
     inventoryDecoratorAreaIntf.reset();
@@ -745,9 +773,18 @@ void NumericSensor::updateReading(bool available, bool functional, double value)
         endpoint = std::get<2>(definitions[0]);
         if (endpoint.size() > 0 && !defaultInventoryAssociated)
         {
+#ifdef ENABLE_NST
+            // The NST facts ride on the record (contract v3); the view of
+            // nstIdentity is valid until the flush, this object outlives
+            // it (see ~NumericSensor()).
+            pldm::shmem_utils::SharedMemoryManager::cacheTALData(
+                objPath, ifaceName, propertyName, rawSmbpbiData, propValue,
+                endpoint, retCode, nstDefinition, nstIdentity);
+#else
             pldm::shmem_utils::SharedMemoryManager::cacheTALData(
                 objPath, ifaceName, propertyName, rawSmbpbiData, propValue,
                 endpoint, retCode);
+#endif
         }
     }
 }

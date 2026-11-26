@@ -27,6 +27,11 @@
 #include "common/utils.hpp"
 #include "terminus.hpp"
 #include "terminus_manager.hpp"
+#ifdef ENABLE_NST
+#include "nst_rule.hpp"
+
+#include <nst/definitions.hpp>
+#endif
 
 #include <cstring>
 #include <stdexcept>
@@ -962,6 +967,22 @@ size_t Terminus::addNewPdrs(const std::vector<std::vector<uint8_t>>& newPdrs)
     return newPdrs.size() - skipped;
 }
 
+void Terminus::removeNumericSensorObjects(SensorID id)
+{
+    std::erase_if(numericSensors, [&](const auto& s) {
+        const bool match = s && s->sensorId == id;
+        return match;
+    });
+}
+
+void Terminus::removeNumericEffecterObjects(EffecterID id)
+{
+    std::erase_if(numericEffecters, [&](const auto& e) {
+        const bool match = e && e->effecterId == id;
+        return match;
+    });
+}
+
 void Terminus::removeModifiedPdrObjects(
     const std::vector<std::vector<uint8_t>>& modifiedPdrs)
 {
@@ -984,9 +1005,7 @@ void Terminus::removeModifiedPdrObjects(
                 continue;
             }
             uint16_t id = parsed->sensor_id;
-            std::erase_if(numericSensors, [id](const auto& s) {
-                return s && s->sensorId == id;
-            });
+            removeNumericSensorObjects(id);
             std::erase_if(numericSensorPdrs, [id](const auto& p) {
                 return p && p->sensor_id == id;
             });
@@ -1014,9 +1033,7 @@ void Terminus::removeModifiedPdrObjects(
                 continue;
             }
             uint16_t id = parsed->effecter_id;
-            std::erase_if(numericEffecters, [id](const auto& e) {
-                return e && e->effecterId == id;
-            });
+            removeNumericEffecterObjects(id);
             std::erase_if(numericEffecterPdrs, [id](const auto& p) {
                 return p && p->effecter_id == id;
             });
@@ -1057,9 +1074,7 @@ void Terminus::removeModifiedPdrObjects(
                 continue;
             }
             uint16_t id = parsed->sensor_id;
-            std::erase_if(numericSensors, [id](const auto& s) {
-                return s && s->sensorId == id;
-            });
+            removeNumericSensorObjects(id);
             std::erase_if(oemEnergyCountNumericSensorPdrs, [id](const auto& p) {
                 return p && p->sensor_id == id;
             });
@@ -2455,6 +2470,15 @@ void Terminus::addNumericSensor(
         auto sensor = std::make_shared<NumericSensor>(
             tid, true, pdr, sensorName, systemInventoryPath, sensorEventInfo);
         numericSensors.emplace_back(sensor);
+#ifdef ENABLE_NST
+        // The two NST facts ride on every record this sensor feeds
+        // (contract v3): the catalogue row (null: not streamed) and the
+        // terminus identity; the module registers it at first sight.
+        sensor->setNstFacts(
+            nst::definitionFor(std::get<1>(sensor->getEntityInfo()),
+                               sensorName),
+            getMctpUuid());
+#endif
         if (auxName)
         {
             // set default value to pdi and shm if aux name is available
@@ -2487,6 +2511,15 @@ void Terminus::addOEMEnergyCountNumericSensor(
             tid, true, pdr, sensorName, systemInventoryPath,
             POLLING_METHOD_INDICATOR_PLDM_TYPE_OEM);
         numericSensors.emplace_back(sensor);
+#ifdef ENABLE_NST
+        // The two NST facts ride on every record this sensor feeds
+        // (contract v3): the catalogue row (null: not streamed) and the
+        // terminus identity; the module registers it at first sight.
+        sensor->setNstFacts(
+            nst::definitionFor(std::get<1>(sensor->getEntityInfo()),
+                               sensorName),
+            getMctpUuid());
+#endif
     }
     catch (const std::exception& e)
     {

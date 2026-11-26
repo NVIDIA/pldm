@@ -46,10 +46,12 @@ void SharedMemoryManager::cacheTALData(
     const std::string& objPath, const std::string& iface,
     const std::string& prop, const std::vector<uint8_t>& smbusData,
     const nv::sensor_aggregation::DbusVariantType& propValue,
-    const std::string& associatedEntity, int rc)
+    const std::string& associatedEntity, int rc,
+    const tal::nst::Definition* definition, std::string_view identity)
 {
-    telemetryData.push_back(tal::TelemetryData{
-        objPath, iface, prop, smbusData, rc, propValue, associatedEntity, 0u});
+    telemetryData.push_back(
+        tal::TelemetryData{objPath, iface, prop, smbusData, rc, propValue,
+                           associatedEntity, 0u, definition, identity});
 }
 
 void SharedMemoryManager::updateAggregateTelemetryOnTAL()

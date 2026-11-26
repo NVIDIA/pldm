@@ -38,6 +38,10 @@ dep_src_files += [
     '../../oem/nvidia/platform-mc/derived_sensor/switchBandwidthSensor.cpp',
 ]
 
+if nst_enabled
+    dep_src_files += ['../nst_rule.cpp']
+endif
+
 dep_src_headers = ['../../requester', '../../oem/nvidia']
 
 test_cpp_args = ['-DOEM_NVIDIA', '-DMOCK_DBUS_ASYNC_UTILS']
@@ -58,6 +62,10 @@ tests = [
     'state_effecter_test',
     'state_sensor_test',
 ]
+
+if nst_enabled
+    tests += ['nst_rule_test']
+endif
 
 openssl = dependency('openssl', required: true)
 

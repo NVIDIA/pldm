@@ -322,19 +322,38 @@ nlohmann_json_dep = dependency('nlohmann_json', include_type: 'system')
 
 nvidia_tal = dependency('nvidia-tal', required: true)
 
+# common/shared_mem_manager.cpp is part of every build and fills the
+# producer contract v3 fields of the nvidia-tal record
+# (tal::TelemetryData::definition and identity), with NST on or off. An
+# older installed nvidia-tal would fail in the middle of the build with an
+# unrelated error, so configure stops here with the reason. A subproject
+# nvidia-tal is taken at its current head and cannot be probed.
+if nvidia_tal.type_name() != 'internal' and not cpp.has_member(
+    'tal::TelemetryData',
+    'definition',
+    prefix: '#include <tal.hpp>',
+    dependencies: nvidia_tal,
+)
+    error(
+        'pldm needs a nvidia-tal with the producer contract v3 record (tal::TelemetryData::definition); the installed tal.hpp is older, update nvidia-tal',
+    )
+endif
+
 # NST streaming is a module of nvidia-tal: pldmd registers each value's
 # catalog definition and the CPU power knob with it and publishes the
 # module's device read-out as com.nvidia.Telemetry.Nst objects on its own
 # tree (needs pldm-type2 and oem-nvidia: the device identity comes from the
 # NVIDIA terminus configuration). With -Dnst=enabled the installed
 # nvidia-tal must carry the module (nst/definitions.hpp, the loop poster,
-# the producer contract v3 record, the device and participant read-out API)
+# the knob anchor, the device and participant read-out API)
 # and phosphor-dbus-interfaces the Telemetry.Nst interfaces, or configure
 # fails with the reason; with
 # the default auto the registration is on when they do and off otherwise,
 # so a CI image or a developer build turns NST on by installing a
 # nvidia-tal built with the module. A platform recipe sets the option
-# explicitly. libnst is the module's dependency, not pldmd's.
+# explicitly. libnst is the module's dependency, not pldmd's. The producer
+# contract v3 record is not part of this resolution: every build needs it
+# (the check above).
 nst_opt = get_option('nst')
 nst_enabled = false
 if nst_opt.allowed()
@@ -348,17 +367,12 @@ if nst_opt.allowed()
     elif not cpp.has_header('tal_poster.hpp', dependencies: nvidia_tal)
         nst_missing = 'the installed nvidia-tal does not install tal_poster.hpp (loop poster)'
     elif not cpp.has_member(
-        'tal::TelemetryData',
-        'definition',
-        prefix: '#include <tal.hpp>',
-        dependencies: nvidia_tal,
-    ) or not cpp.has_member(
         'tal::nst::KnobMeta',
         'anchorPath',
         prefix: '#include <tal.hpp>',
         dependencies: nvidia_tal,
     )
-        nst_missing = 'the installed nvidia-tal lacks producer contract v3 (tal::TelemetryData::definition/identity, tal::nst::KnobMeta::anchorPath); tal.hpp is older'
+        nst_missing = 'the installed nvidia-tal has no knob anchor (tal::nst::KnobMeta::anchorPath); tal.hpp is older'
     elif nst_opt.enabled()
         error('-Dnst=enabled: ' + nst_missing)
     else
@@ -508,6 +522,10 @@ if get_option('pldm-type2').enabled()
             'oem/nvidia/platform-mc/derived_sensor/switchBandwidthSensor.cpp',
             'oem/nvidia/platform-mc/pcie_port_info.cpp',
         ]
+    endif
+
+    if nst_enabled
+        source_files += ['platform-mc/nst_rule.cpp']
     endif
 
 endif
