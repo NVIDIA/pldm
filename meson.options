@@ -234,6 +234,12 @@ option(
     description: 'Support for PLDM Type-2',
 )
 option(
+    'nst',
+    type: 'feature',
+    value: 'auto',
+    description: 'Register the CPU readings and the CPU power knob with the nvidia-tal NST streaming module and publish the device read-out (needs pldm-type2 and oem-nvidia). enabled: the installed nvidia-tal must carry the module and phosphor-dbus-interfaces the Telemetry.Nst interfaces; auto (default): on when they do, off otherwise; disabled: never',
+)
+option(
     'firmware-update-time',
     type: 'integer',
     value: 20,

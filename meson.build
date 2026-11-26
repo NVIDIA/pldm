@@ -285,6 +285,52 @@ phosphor_logging_dep = dependency('phosphor-logging', include_type: 'system')
 
 nlohmann_json_dep = dependency('nlohmann_json', include_type: 'system')
 
+nvidia_tal = dependency('nvidia-tal', required: true)
+
+# NST streaming is a module of nvidia-tal: pldmd registers each value's
+# catalog definition and the CPU power knob with it and publishes the
+# module's device read-out as com.nvidia.Telemetry.Nst objects on its own
+# tree (needs pldm-type2 and oem-nvidia: the device identity comes from the
+# NVIDIA terminus configuration). With -Dnst=enabled the installed
+# nvidia-tal must carry the module (nst/definitions.hpp, the loop poster,
+# the producer contract v3 record, the device and participant read-out API)
+# and phosphor-dbus-interfaces the Telemetry.Nst interfaces, or configure
+# fails with the reason; with
+# the default auto the registration is on when they do and off otherwise,
+# so a CI image or a developer build turns NST on by installing a
+# nvidia-tal built with the module. A platform recipe sets the option
+# explicitly. libnst is the module's dependency, not pldmd's.
+nst_opt = get_option('nst')
+nst_enabled = false
+if nst_opt.allowed()
+    nst_missing = ''
+    if not get_option('pldm-type2').enabled()
+        nst_missing = 'needs -Dpldm-type2=enabled'
+    elif not get_option('oem-nvidia').enabled()
+        nst_missing = 'needs -Doem-nvidia=enabled'
+    elif not cpp.has_header('nst/definitions.hpp', dependencies: nvidia_tal)
+        nst_missing = 'the installed nvidia-tal was built without the NST module (nst/definitions.hpp)'
+    elif not cpp.has_header('tal_poster.hpp', dependencies: nvidia_tal)
+        nst_missing = 'the installed nvidia-tal does not install tal_poster.hpp (loop poster)'
+    elif not cpp.has_member(
+        'tal::TelemetryData',
+        'definition',
+        prefix: '#include <tal.hpp>',
+        dependencies: nvidia_tal,
+    ) or not cpp.has_member(
+        'tal::nst::KnobMeta',
+        'anchorPath',
+        prefix: '#include <tal.hpp>',
+        dependencies: nvidia_tal,
+    )
+        nst_missing = 'the installed nvidia-tal lacks producer contract v3 (tal::TelemetryData::definition/identity, tal::nst::KnobMeta::anchorPath); tal.hpp is older'
+    elif nst_opt.enabled()
+        error('-Dnst=enabled: ' + nst_missing)
+    else
+        message('NST streaming off: ' + nst_missing)
+    endif
+endif
+
 if cpp.has_header('CLI/CLI.hpp')
     CLI11_dep = declare_dependency()
 else
@@ -370,8 +416,6 @@ libpldmutils = declare_dependency(
     include_directories: include_directories(libpldmutils_headers),
     link_with: libpldmutils,
 )
-
-nvidia_tal = dependency('nvidia-tal', required: true)
 
 # Provide aliases used by subdirectory meson.build files
 nlohmann_json = nlohmann_json_dep
