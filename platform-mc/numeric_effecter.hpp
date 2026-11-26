@@ -73,7 +73,7 @@ class NumericEffecter
                     const std::string& effecterName,
                     const std::string& associationPath,
                     TerminusManager& terminusManager);
-    ~NumericEffecter() {};
+    ~NumericEffecter();
 
     /** @brief The function called by Sensor Manager to set sensor to
      * error status.

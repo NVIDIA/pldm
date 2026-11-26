@@ -23,6 +23,10 @@
 #include "platform-mc/numeric_effecter_power_cap.hpp"
 #include "platform-mc/terminus_manager.hpp"
 
+#ifdef ENABLE_NST
+#include <tal.hpp>
+#endif
+
 #include <cmath>
 #include <limits>
 #include <regex>
@@ -320,6 +324,17 @@ void NumericEffecter::updateValue(pldm_effecter_oper_state effecterOperState,
             effecterOperState, rawToBase(pendingValue),
             rawToBase(presentValue));
     }
+}
+
+NumericEffecter::~NumericEffecter()
+{
+#ifdef ENABLE_NST
+    // NST producer contract v3: withdraw the CPU power knob this
+    // effecter may have been registered as (terminus.cpp addNumericEffecter);
+    // for every other effecter the key is unknown to the module: a no-op.
+    tal::TelemetryAggregator::unregisterKnob(path, PowerCapInft::interface,
+                                             "PowerCap");
+#endif
 }
 
 void NumericEffecter::handleErrGetNumericEffecterValue()

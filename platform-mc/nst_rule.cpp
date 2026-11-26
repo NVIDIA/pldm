@@ -16,14 +16,30 @@
  */
 #include "nst_rule.hpp"
 
+#include "libpldm/base.h"
 #include "libpldm/entity.h"
 
 #include "common/types.hpp"
+#include "errors.hpp"
+#include "numeric_effecter.hpp"
+#include "numeric_effecter_power_cap.hpp"
 
 #include <nst/definitions.hpp>
+#include <phosphor-logging/lg2.hpp>
+#include <sdeventplus/event.hpp>
+#include <tal_poster.hpp>
+
+#include <cmath>
+#include <limits>
 
 namespace pldm::platform_mc::nst
 {
+
+namespace
+{
+/** The auxiliary name of the volatile TDP cap effecter (the CPU power knob). */
+constexpr std::string_view kCpuPowerKnobAux = "TDPPowerVolatile";
+} // namespace
 
 std::string_view auxNameOf(std::string_view name)
 {
@@ -83,6 +99,92 @@ const tal::nst::Definition* definitionFor(uint16_t entityType,
         default:
             return nullptr;
     }
+}
+
+bool isCpuPowerKnob(std::string_view effecterName)
+{
+    return auxNameOf(effecterName) == kCpuPowerKnobAux;
+}
+
+tal::nst::KnobStatus knobStatusFromRc(int rc)
+{
+    switch (rc)
+    {
+        case PLDM_SUCCESS:
+            return tal::nst::KnobStatus::Ok;
+        case PLDM_ERROR_INVALID_DATA:
+            return tal::nst::KnobStatus::InvalidValue;
+        case PLDM_ERROR_NOT_READY: // requester: the response timed out
+            return tal::nst::KnobStatus::Timeout;
+        case PLDM_ERROR_UNSUPPORTED_PLDM_CMD:
+            return tal::nst::KnobStatus::Unsupported;
+        default:
+            return tal::nst::KnobStatus::Failed;
+    }
+}
+
+tal::nst::KnobApply makeCpuPowerApply(std::weak_ptr<NumericEffecter> effecter)
+{
+    // Runs on pldmd's loop (the module posts it through loopPost()). The
+    // effecter is held weakly: a request racing the terminus dropping the
+    // object fails instead of writing through a dead effecter. Once the
+    // write starts, the completion keeps the locked effecter alive until
+    // the exchange ends, since the coroutine inside setPowerCapAsync()
+    // refers to the effecter and its PowerCap interface; a PDR change in
+    // between (event_manager.cpp, the rebuild) can no longer destroy them
+    // under it.
+    return [weak = std::move(effecter)](double watts, tal::nst::KnobDone done) {
+        auto locked = weak.lock();
+        if (!locked)
+        {
+            done(tal::nst::KnobStatus::Failed);
+            return;
+        }
+        auto* watt =
+            dynamic_cast<NumericEffecterWattInft*>(locked->unitIntf.get());
+        if (watt == nullptr)
+        {
+            done(tal::nst::KnobStatus::Unsupported);
+            return;
+        }
+        if (!(watts >= 0.0) ||
+            watts > static_cast<double>(std::numeric_limits<uint32_t>::max()))
+        {
+            done(tal::nst::KnobStatus::InvalidValue);
+            return;
+        }
+        try
+        {
+            watt->setPowerCapAsync(
+                static_cast<uint32_t>(std::llround(watts)),
+                [done, locked, watts](int rc) {
+                    if (rc != PLDM_SUCCESS)
+                    {
+                        // The controller only sees the mapped status; the
+                        // completion code is the field evidence (seen on
+                        // the bench 15 Nov 2026: a fast Failed with no
+                        // other line in the journal).
+                        lg2::warning(
+                            "NST: CPU power knob write of {W} W to {PATH} returned rc {RC}",
+                            "W", watts, "PATH", locked->path, "RC", rc);
+                    }
+                    done(knobStatusFromRc(rc));
+                });
+        }
+        catch (const errors::InvalidArgument&)
+        {
+            done(tal::nst::KnobStatus::InvalidValue); // outside the PDR range
+        }
+    };
+}
+
+tal::nst::LoopPost loopPost()
+{
+    // Leaked on purpose: the library's thread may still post through it
+    // during static destruction at exit, so it is never destroyed.
+    static auto* poster =
+        new tal::LoopPoster(sdeventplus::Event::get_default());
+    return poster->asPost();
 }
 
 } // namespace pldm::platform_mc::nst
