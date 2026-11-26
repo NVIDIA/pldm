@@ -47,7 +47,11 @@ dep_src_files += [
 ]
 
 if nst_enabled
-    dep_src_files += ['../nst_rule.cpp', '../nst_readout.cpp']
+    dep_src_files += [
+        '../nst_rule.cpp',
+        '../nst_readout.cpp',
+        '../nst_participant.cpp',
+    ]
 endif
 
 dep_src_headers = ['../../requester', '../../oem/nvidia', '../../pldmd']
@@ -132,7 +136,7 @@ tests = [
 ]
 
 if nst_enabled
-    tests += ['nst_rule_test', 'nst_readout_test']
+    tests += ['nst_rule_test', 'nst_readout_test', 'nst_participant_test']
 endif
 
 private_tests = ['oem_events_private_test', 'pcie_port_info_private_test']
