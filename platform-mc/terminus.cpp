@@ -2316,12 +2316,13 @@ void Terminus::addNumericSensor(
         numericSensors.emplace_back(sensor);
 #ifdef ENABLE_NST
         // The two NST facts ride on every record this sensor feeds
-        // (contract v3): the catalogue row (null: not streamed) and the
-        // terminus identity; the module registers it at first sight.
+        // (contract v3): the catalog row (null: not streamed) and the
+        // position identity ("CPU_<n>", empty for a terminus without a CPU
+        // index); the module registers it at first sight.
         sensor->setNstFacts(
             nst::definitionFor(std::get<1>(sensor->getEntityInfo()),
                                sensorName),
-            getMctpUuid());
+            nstIdentity());
 #endif
         if (auxName)
         {
@@ -2357,12 +2358,13 @@ void Terminus::addOEMEnergyCountNumericSensor(
         numericSensors.emplace_back(sensor);
 #ifdef ENABLE_NST
         // The two NST facts ride on every record this sensor feeds
-        // (contract v3): the catalogue row (null: not streamed) and the
-        // terminus identity; the module registers it at first sight.
+        // (contract v3): the catalog row (null: not streamed) and the
+        // position identity ("CPU_<n>", empty for a terminus without a CPU
+        // index); the module registers it at first sight.
         sensor->setNstFacts(
             nst::definitionFor(std::get<1>(sensor->getEntityInfo()),
                                sensorName),
-            getMctpUuid());
+            nstIdentity());
 #endif
     }
     catch (const std::exception& e)
@@ -2426,8 +2428,8 @@ void Terminus::addNumericEffecter(
             terminusManager);
         numericEffecters.emplace_back(effecter);
 #ifdef ENABLE_NST
-        // The CPU power knob (chapter 6): the volatile TDP cap effecter,
-        // declared once with the terminus identity; the module announces it
+        // The CPU power knob: the volatile TDP cap effecter,
+        // declared once with the position identity; the module announces it
         // and runs the Apply on this loop. ~NumericEffecter() withdraws it.
         if (nst::isCpuPowerKnob(effecterName) &&
             dynamic_cast<NumericEffecterWattInft*>(effecter->unitIntf.get()) !=
@@ -2436,7 +2438,7 @@ void Terminus::addNumericEffecter(
             const bool accepted = tal::TelemetryAggregator::registerKnob(
                 effecter->path, PowerCapInft::interface, "PowerCap",
                 tal::nst::KnobMeta{&tal::nst::cpu::knobs::tdp_limit_oneshot,
-                                   getMctpUuid(),
+                                   nstIdentity(),
                                    {}},
                 nst::makeCpuPowerApply(effecter), nst::loopPost());
             lg2::info("NST: CPU power knob {PATH}: {RES}", "PATH",

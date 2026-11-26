@@ -69,6 +69,8 @@ namespace
 
 constexpr pldm::tid_t kTid = 0x21;
 constexpr auto kUuid = "c0c0c0c0-0000-4000-8000-000000000001";
+/** the NST identity: the CPU position text, not the UUID (19 Nov 2026) */
+constexpr auto kIdentity = "CPU_0";
 constexpr auto kInventoryPath =
     "/xyz/openbmc_project/inventory/system/chassis/chassis0";
 
@@ -367,9 +369,11 @@ TEST(NstCpuDetail, DescribeWithoutIdentityOrDetailIsANoOp)
     // the aggregator, so these only prove the guards do not throw.
     EXPECT_NO_THROW(
         nst::describeCpu("", R"({"Processor":[{"Model":"Vera"}]})"));
-    EXPECT_NO_THROW(nst::describeCpu(kUuid, "not json"));
-    EXPECT_NO_THROW(nst::describeCpu(kUuid, R"({"Processor":[{"Socket":0}]})"));
-    EXPECT_NO_THROW(nst::describeCpu(kUuid, R"({"Processor":[{"Model":"Vera",
+    EXPECT_NO_THROW(nst::describeCpu(kIdentity, "not json"));
+    EXPECT_NO_THROW(
+        nst::describeCpu(kIdentity, R"({"Processor":[{"Socket":0}]})"));
+    EXPECT_NO_THROW(
+        nst::describeCpu(kIdentity, R"({"Processor":[{"Model":"Vera",
         "SerialNumber":"080581c0-14000000-7818c181-00000001"}]})"));
 }
 
@@ -390,6 +394,82 @@ TEST(NstRule, KnobStatusFromRc)
 
 // ------------------------------------------------------------ feed record
 
+TEST_F(NstKnobBridgeTest, IdentityIsTheCpuPositionFromTheConfiguration)
+{
+    // The identity the records, the knob and the detail carry is the CPU
+    // position "CPU_<instance>" the terminus configuration assigns, the
+    // entity-manager Instance of the CPU device (the Redfish CPU_<n>): a
+    // terminus without a position has none (the module drops its records
+    // before any lookup), two positions are two devices, the terminus name,
+    // the CPU index of the sensor names and the UUIDs play no part, and a
+    // second terminus at the same position on another tray forms the same
+    // text.
+    std::string uuidD1 = "00000000-0000-0000-0000-0000000000d1";
+    Terminus bare(0xD1, 1 << PLDM_BASE | 1 << PLDM_PLATFORM, uuidD1,
+                  terminusManager);
+    EXPECT_TRUE(bare.nstIdentity().empty());
+    bare.setTerminusName("ProcessorModule_0");
+    EXPECT_TRUE(bare.nstIdentity().empty()) << "a name is not a position";
+    bare.setCpuIndex(0);
+    EXPECT_TRUE(bare.nstIdentity().empty())
+        << "the CPU index of the sensor names is not a position";
+
+    std::string uuidD2 = "00000000-0000-0000-0000-0000000000d2";
+    Terminus cpu0(0xD2, 1 << PLDM_BASE | 1 << PLDM_PLATFORM, uuidD2,
+                  terminusManager);
+    cpu0.setTerminusName("ProcessorModule_0");
+    cpu0.setCpuIndex(0);
+    cpu0.setCpuPosition(0);
+    EXPECT_EQ(cpu0.nstIdentity(), "CPU_0");
+    EXPECT_EQ(cpu0.sensorNameFor(PLDM_ENTITY_PROC, "Power_0"),
+              "ProcessorModule_0_CPU_0_Power_0");
+
+    // One CPU per module (the HMC): the second CPU is CPU index 0 of its
+    // module too, but it sits at position 1 of the tray.
+    std::string uuidD3 = "00000000-0000-0000-0000-0000000000d3";
+    Terminus cpu1(0xD3, 1 << PLDM_BASE | 1 << PLDM_PLATFORM, uuidD3,
+                  terminusManager);
+    cpu1.setTerminusName("ProcessorModule_1");
+    cpu1.setCpuIndex(0);
+    cpu1.setCpuPosition(1);
+    EXPECT_EQ(cpu1.nstIdentity(), "CPU_1");
+    EXPECT_NE(cpu0.nstIdentity(), cpu1.nstIdentity());
+    EXPECT_EQ(cpu1.sensorNameFor(PLDM_ENTITY_PROC, "Power_0"),
+              "ProcessorModule_1_CPU_0_Power_0")
+        << "the sensor names keep the per-module index";
+
+    // Two CPUs on one module (a BMC): positions 0 and 1 again, whatever
+    // the module.
+    std::string uuidD5 = "00000000-0000-0000-0000-0000000000d5";
+    Terminus secondOnModule(0xD5, 1 << PLDM_BASE | 1 << PLDM_PLATFORM, uuidD5,
+                            terminusManager);
+    secondOnModule.setTerminusName("ProcessorModule_0");
+    secondOnModule.setCpuIndex(1);
+    secondOnModule.setCpuPosition(1);
+    EXPECT_EQ(secondOnModule.nstIdentity(), cpu1.nstIdentity());
+
+    // Another tray: a different MCTP UUID behind the same position gives
+    // the same identity (CPU URNs no longer depend on the UUID).
+    std::string uuidD4 = "a4b00c3b-427f-4da3-b4b6-7a967d171955";
+    Terminus otherTray(0xD4, 1 << PLDM_BASE | 1 << PLDM_PLATFORM, uuidD4,
+                       terminusManager);
+    otherTray.setCpuPosition(0);
+    EXPECT_EQ(otherTray.nstIdentity(), cpu0.nstIdentity());
+
+    // The sensor copies the text into its own buffer (unchanged).
+    std::string inventoryPath = kInventoryPath;
+    std::string name = "ProcessorModule_0_CPU_0_Power_0";
+    auto sensor = std::make_shared<NumericSensor>(
+        kTid, true,
+        makeNumericSensorPdr(0x203, PLDM_ENTITY_PROC, PLDM_SENSOR_UNIT_WATTS),
+        name, inventoryPath, nullptr);
+    sensor->setNstFacts(
+        nst::definitionFor(std::get<1>(sensor->getEntityInfo()), name),
+        cpu0.nstIdentity());
+    EXPECT_EQ(sensor->nstIdentity, "CPU_0");
+    EXPECT_NE(sensor->nstIdentity.data(), cpu0.nstIdentity().data());
+}
+
 TEST(NstFeedRecord, SensorFactsRideOnEveryRecord)
 {
     using pldm::shmem_utils::SharedMemoryManager;
@@ -408,7 +488,7 @@ TEST(NstFeedRecord, SensorFactsRideOnEveryRecord)
     streamed->setNstFacts(
         nst::definitionFor(std::get<1>(streamed->getEntityInfo()),
                            streamedName),
-        kUuid);
+        kIdentity);
     std::string plainName = "ProcessorModule_0_HSC_0_Power_0";
     auto plain = std::make_shared<NumericSensor>(
         kTid, true,
@@ -417,9 +497,9 @@ TEST(NstFeedRecord, SensorFactsRideOnEveryRecord)
         plainName, inventoryPath, nullptr);
     plain->setNstFacts(
         nst::definitionFor(std::get<1>(plain->getEntityInfo()), plainName),
-        kUuid);
+        kIdentity);
     EXPECT_EQ(streamed->nstDefinition, &tal::nst::cpu::power);
-    EXPECT_EQ(streamed->nstIdentity, kUuid);
+    EXPECT_EQ(streamed->nstIdentity, kIdentity);
     EXPECT_EQ(plain->nstDefinition, nullptr);
 
     // The entity inventory resolved (the shmem gate): readings are fed.
@@ -433,7 +513,7 @@ TEST(NstFeedRecord, SensorFactsRideOnEveryRecord)
     EXPECT_EQ(batch[0].devicePath, streamed->path);
     EXPECT_EQ(batch[0].propName, "Value");
     EXPECT_EQ(batch[0].definition, &tal::nst::cpu::power);
-    EXPECT_EQ(batch[0].identity, kUuid);
+    EXPECT_EQ(batch[0].identity, kIdentity);
     // The view points into the sensor's own copy, not into a caller buffer.
     EXPECT_EQ(batch[0].identity.data(), streamed->nstIdentity.data());
     EXPECT_EQ(batch[1].devicePath, plain->path);

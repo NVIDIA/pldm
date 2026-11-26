@@ -34,13 +34,14 @@ class NumericEffecter;
  * nvidia-tal producer contract v3, lib/nst/README.md).
  *
  * pldmd adds two static facts to every value it already hands to nvidia-tal
- * on each poll: what the value is (its generated catalogue constant) and
- * which device it belongs to (the terminus identity: the MCTP endpoint UUID
- * mctpd reported, the same key nsmd uses). The
+ * on each poll: what the value is (its generated catalog constant) and
+ * which device it belongs to (the terminus identity: its position in the
+ * tray, "CPU_<instance>" from the terminus configuration, the same position
+ * rule nsmd uses for GPUs). The
  * facts are set once on the NumericSensor at creation and ride on the
  * record (tal::TelemetryData::definition / ::identity); the nvidia-tal NST
  * module registers the value at its first sight, binds it to the device,
- * and owns the whole lifecycle (first sight, device swap, catalogue,
+ * and owns the whole lifecycle (first sight, device swap, catalog,
  * libnst, transport, settings, counters). pldmd never includes libnst,
  * registers nothing by hand for telemetry, and has no online/offline hook;
  * a sensor the terminus destroys (PDR rebuild) flushes the pending batch and
@@ -48,11 +49,11 @@ class NumericEffecter;
  *
  * Actuation: the CPU power knob is the volatile TDP cap
  * effecter, declared once at creation through registerKnob with the
- * identity (known: the terminus manager stores the MCTP UUID before any PDR
- * object exists). The module announces it and, on a request, runs the
- * effecter write on pldmd's event loop through loopPost(); the library's
- * thread never touches pldmd state. The write is the one Redfish uses.
- * ~NumericEffecter() withdraws the knob.
+ * identity (known: the terminus manager applies the terminus configuration,
+ * and with it the position, before any PDR object exists). The module announces
+ * it and, on a request, runs the effecter write on pldmd's event loop through
+ * loopPost(); the library's thread never touches pldmd state. The write is the
+ * one Redfish uses. ~NumericEffecter() withdraws the knob.
  *
  * Device detail: the CPU's Model and
  * SerialNumber exist on this platform only inside the OEM inventory event
@@ -137,7 +138,7 @@ std::optional<CpuDetail> cpuDetailFromInventoryJson(std::string_view json);
 
 /** Hand the CPU's detail to the module: DeviceDetail.id and serial_number
  *  are the Redfish SerialNumber, model_name the Model. identity is the
- *  terminus MCTP UUID the records carry; nothing happens when it is empty
+ *  terminus position text the records carry; nothing happens when it is empty
  *  or the JSON yields no detail. Never throws. */
 void describeCpu(std::string_view identity, std::string_view json) noexcept;
 

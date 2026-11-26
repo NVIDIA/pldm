@@ -198,7 +198,7 @@ int EventManager::handlePlatformEvent(
             "TID", tid, "SIZE", eventDataSize);
 
         std::string terminusName = DEFAULT_TERMINUS_NAME;
-        std::string_view identity; // the terminus MCTP UUID (NST identity)
+        std::string_view identity; // the position text (NST identity)
         auto terminusIt = termini.find(tid);
         if (terminusIt != termini.end() && terminusIt->second)
         {
@@ -207,7 +207,7 @@ int EventManager::handlePlatformEvent(
             {
                 terminusName = std::string(name.value());
             }
-            identity = terminusIt->second->getMctpUuid();
+            identity = terminusIt->second->nstIdentity();
         }
 
         if (!oem_events::handleInventoryEvent(terminusName, eventData,

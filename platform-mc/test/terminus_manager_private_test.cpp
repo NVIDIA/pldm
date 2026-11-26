@@ -1,4 +1,5 @@
 #include "libpldm/base.h"
+#include "libpldm/entity.h"
 
 #include "common/instance_id.hpp"
 #include "common/test/mocked_utils.hpp"
@@ -310,6 +311,8 @@ TEST_F(TerminusManagerPrivateTest, initMctpTerminusInternalCoverage)
     ASSERT_TRUE(termini[23]->getInstance().has_value());
     EXPECT_EQ(7, termini[23]->getInstance().value());
     EXPECT_EQ("12345678-0000-0000-0000-000000000023", termini[23]->getUuid());
+    EXPECT_EQ("CPU_7", termini[23]->nstIdentity())
+        << "the NST identity is the configured position, CPU index or not";
 }
 
 TEST_F(TerminusManagerPrivateTest, knownTerminusRefreshesSupportedTypes)
@@ -760,6 +763,34 @@ platform_mc::TerminusConfigEntry configOf(platform_mc::Terminus& terminus)
 
 } // namespace
 
+TEST_F(TerminusManagerPrivateTest, applyTerminusConfigSetsTheNstPosition)
+{
+    // The two CPU termini of a tray with one CPU per module: both are CPU
+    // index 0 of their module (the sensor name prefix), their positions in
+    // the tray are the configured instances 0 and 1, so their NST
+    // identities differ.
+    for (const auto& [tid, inst, name] :
+         {std::tuple{14, 0, "ProcessorModule_0"},
+          std::tuple{24, 1, "ProcessorModule_1"}})
+    {
+        MctpInfo mctpInfo = namedMctpInfo(tid, name);
+        ASSERT_TRUE(terminusManager.mapTid(mctpInfo, tid).has_value());
+        UUID uuid(std::get<1>(mctpInfo));
+        termini[tid] = std::make_shared<platform_mc::Terminus>(
+            tid, 1 << PLDM_BASE | 1 << PLDM_PLATFORM, uuid, terminusManager);
+        terminusManager.eidToTerminusConfigMap[tid] =
+            platform_mc::TerminusConfigEntry{inst, name, 0};
+        EXPECT_TRUE(termini[tid]->nstIdentity().empty());
+        terminusManager.applyTerminusConfig(tid, tid);
+    }
+    EXPECT_EQ(0, termini[14]->getCpuIndex());
+    EXPECT_EQ(0, termini[24]->getCpuIndex());
+    EXPECT_EQ("CPU_0", termini[14]->nstIdentity());
+    EXPECT_EQ("CPU_1", termini[24]->nstIdentity());
+    EXPECT_EQ("ProcessorModule_1_CPU_0_Power_0",
+              termini[24]->sensorNameFor(PLDM_ENTITY_PROC, "Power_0"));
+}
+
 TEST_F(TerminusManagerPrivateTest, loadTerminusConfigFromEmAppliesLateConfigs)
 {
     using ::testing::_;
@@ -786,6 +817,8 @@ TEST_F(TerminusManagerPrivateTest, loadTerminusConfigFromEmAppliesLateConfigs)
     termini[24]->setTerminusName("Old_1");
     termini[24]->setInstance(5);
     termini[24]->setCpuIndex(6);
+    termini[24]->setCpuPosition(5);
+    EXPECT_TRUE(termini[14]->nstIdentity().empty());
 
     // Both are CPU NvDevices.
     std::map<std::string, pldm::utils::PropertyMap> props{
@@ -810,10 +843,13 @@ TEST_F(TerminusManagerPrivateTest, loadTerminusConfigFromEmAppliesLateConfigs)
                                                          0};
     EXPECT_EQ(fromNvDevice0, terminusManager.eidToTerminusConfigMap.at(14));
     EXPECT_EQ(fromNvDevice0, configOf(*termini[14]));
+    EXPECT_EQ("CPU_0", termini[14]->nstIdentity());
     EXPECT_EQ(platform_mc::TerminusConfigEntry(1, "ProcessorModule_1", 0),
               terminusManager.eidToTerminusConfigMap.at(24));
     const platform_mc::TerminusConfigEntry old1{5, "Old_1", 6};
     EXPECT_EQ(old1, configOf(*termini[24]));
+    EXPECT_EQ("CPU_5", termini[24]->nstIdentity())
+        << "the identity of an initialized terminus waits for the restart";
 
     // The NvDevice of HGX_CPU_0 is published again with another module. The
     // next batch has no new endpoint and does not read EM; the
@@ -830,6 +866,7 @@ TEST_F(TerminusManagerPrivateTest, loadTerminusConfigFromEmAppliesLateConfigs)
     const platform_mc::TerminusConfigEntry late0{2, "ProcessorModule_2", 0};
     EXPECT_EQ(late0, terminusManager.eidToTerminusConfigMap.at(14));
     EXPECT_EQ(late0, configOf(*termini[14]));
+    EXPECT_EQ("CPU_2", termini[14]->nstIdentity());
     ::testing::Mock::VerifyAndClearExpectations(&dbus);
 
     // The initialized terminus is not reloaded.

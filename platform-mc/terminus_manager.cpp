@@ -282,7 +282,9 @@ void readNvDeviceConfigs(const NameToEids& nameToEids,
 #endif
 
 /** @brief Set the instance, terminus name and CPU index of @p config on
- *         @p terminus. */
+ *         @p terminus. The instance is also the terminus's position in the
+ *         tray, which fixes its NST identity "CPU_<instance>"
+ *         (Terminus::setCpuPosition); only a CPU device gives a config. */
 void setTerminusConfig(Terminus& terminus, const TerminusConfigEntry& config)
 {
     const auto& [inst, terminusName, cpuIndex] = config;
@@ -291,6 +293,10 @@ void setTerminusConfig(Terminus& terminus, const TerminusConfigEntry& config)
     if (cpuIndex.has_value())
     {
         terminus.setCpuIndex(*cpuIndex);
+    }
+    if (inst >= 0 && inst <= std::numeric_limits<uint16_t>::max())
+    {
+        terminus.setCpuPosition(static_cast<uint16_t>(inst));
     }
 }
 
@@ -629,10 +635,10 @@ exec::task<int> TerminusManager::initMctpTerminus(const MctpInfo& mctpInfo)
     }
 
     termini[tid] = std::make_shared<Terminus>(tid, supportedTypes, uuid, *this);
-    // The endpoint UUID as mctpd reported it, before GetTerminusUID may have
-    // replaced `uuid`; the NST module keys the device on this.
-    termini[tid]->setMctpUuid(std::get<1>(mctpInfo));
 
+    // The NST identity of the terminus is its configured CPU position
+    // (Terminus::nstIdentity()); applyTerminusConfig sets it before any
+    // sensor or effecter object exists.
     applyTerminusConfig(tid, eid);
 
     co_return PLDM_SUCCESS;
@@ -652,8 +658,9 @@ void TerminusManager::applyTerminusConfig(tid_t tid, mctp_eid_t eid)
     setTerminusConfig(*termini[tid], eidConfigIt->second);
     const auto& configuredTerminusName = std::get<1>(eidConfigIt->second);
     lg2::info(
-        "Matched EID with configuration and set terminus config: TID={TID}, EID={EID}, TERMINUS_NAME={TERMINUS_NAME}",
-        "TID", tid, "EID", eid, "TERMINUS_NAME", configuredTerminusName);
+        "Matched EID with configuration and set terminus config: TID={TID}, EID={EID}, TERMINUS_NAME={TERMINUS_NAME}, NST_IDENTITY={IDENTITY}",
+        "TID", tid, "EID", eid, "TERMINUS_NAME", configuredTerminusName,
+        "IDENTITY", termini[tid]->nstIdentity());
 }
 
 exec::task<void> TerminusManager::refreshTerminusSupportedTypes(

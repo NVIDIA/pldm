@@ -70,8 +70,8 @@ class SharedMemoryManager
      *
      *  The two trailing parameters are the NST producer contract v3 facts
      *  (nvidia-tal lib/nst/README.md): the generated catalog constant the
-     *  value is (null: not an NST value) and the identity of the device it
-     *  belongs to (the MCTP endpoint UUID text; empty: not discovered yet).
+     *  value is (null: not a NST value) and the identity of the device it
+     *  belongs to (the position text, e.g. CPU_<n>; empty: not configured).
      *  `identity` is a view: the buffer it points into must outlive the
      *  next updateAggregateTelemetryOnTAL() (the caller flushes before it
      *  destroys or reassigns that buffer). Callers that pass neither get

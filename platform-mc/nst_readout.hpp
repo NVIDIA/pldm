@@ -75,8 +75,9 @@ inline constexpr std::string_view kReadoutRoot =
  *  other character is written as '_' too. Empty for an empty URN. */
 std::string readoutObjectPath(std::string_view deviceUuidv8);
 
-/** Resolves a read-out identity (the terminus MCTP UUID text pldmd puts on
- *  its records) to the terminus name, nullopt when no terminus carries it.
+/** Resolves a read-out identity (the terminus position text "CPU_<n>" pldmd
+ *  puts on its records) to the terminus name, nullopt when no terminus
+ *  carries it.
  *  Used to refuse a read-out pldmd never produced; never for the path. */
 using IdentityResolver =
     std::function<std::optional<std::string>(std::string_view identity)>;
