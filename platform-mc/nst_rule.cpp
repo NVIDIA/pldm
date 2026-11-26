@@ -24,12 +24,17 @@
 #include "numeric_effecter.hpp"
 #include "numeric_effecter_power_cap.hpp"
 
+#include <nlohmann/json.hpp>
 #include <nst/definitions.hpp>
 #include <phosphor-logging/lg2.hpp>
 #include <sdeventplus/event.hpp>
 #include <tal_poster.hpp>
 
+#include <array>
+#include <bit>
+#include <charconv>
 #include <cmath>
+#include <format>
 #include <limits>
 
 namespace pldm::platform_mc::nst
@@ -189,6 +194,94 @@ tal::nst::LoopPost loopPost()
     static auto* poster =
         new tal::LoopPoster(sdeventplus::Event::get_default());
     return poster->asPost();
+}
+
+std::string redfishCpuSerial(std::string_view serial)
+{
+    // Mirrors nvidiainfo (dbus-sensors src/nvidia-info/NvidiaInfoCpu.cpp,
+    // formatCpuSerialNumber): the value Redfish serves must equal the one
+    // on the NST wire, or the listener cannot match the device.
+    constexpr size_t wordCount = 4;
+    constexpr size_t wordWidth = 8;
+    constexpr size_t wordStride = wordWidth + 1;
+    constexpr size_t serialLength = wordCount * wordStride - 1;
+    if (serial.size() != serialLength)
+    {
+        return std::string(serial);
+    }
+    std::array<uint32_t, wordCount> words{};
+    for (size_t i = 0; i < wordCount; ++i)
+    {
+        const auto word = serial.substr(i * wordStride, wordWidth);
+        const auto [end, ec] = std::from_chars(
+            word.data(), word.data() + word.size(), words[i], 16);
+        if (ec != std::errc{} || end != word.data() + word.size())
+        {
+            return std::string(serial);
+        }
+        if (i + 1 < wordCount && serial[(i + 1) * wordStride - 1] != '-')
+        {
+            return std::string(serial);
+        }
+    }
+    return std::format("{:08X}{:08X}{:08X}{:08X}", std::byteswap(words[3]),
+                       std::byteswap(words[2]), std::byteswap(words[1]),
+                       std::byteswap(words[0]));
+}
+
+std::optional<CpuDetail> cpuDetailFromInventoryJson(std::string_view json)
+{
+    const auto doc = nlohmann::json::parse(json, nullptr, false);
+    if (doc.is_discarded() || !doc.is_object())
+    {
+        return std::nullopt;
+    }
+    const auto processors = doc.find("Processor");
+    if (processors == doc.end() || !processors->is_array() ||
+        processors->empty() || !processors->front().is_object())
+    {
+        return std::nullopt;
+    }
+    const auto& cpu = processors->front();
+    CpuDetail detail;
+    if (const auto it = cpu.find("Model"); it != cpu.end() && it->is_string())
+    {
+        detail.model = it->get<std::string>();
+    }
+    if (const auto it = cpu.find("SerialNumber");
+        it != cpu.end() && it->is_string())
+    {
+        detail.serial = redfishCpuSerial(it->get<std::string>());
+    }
+    return detail;
+}
+
+void describeCpu(std::string_view identity, std::string_view json) noexcept
+{
+    if (identity.empty())
+    {
+        return;
+    }
+    try
+    {
+        const auto detail = cpuDetailFromInventoryJson(json);
+        if (!detail || (detail->model.empty() && detail->serial.empty()))
+        {
+            lg2::warning(
+                "NST: inventory event of {ID} carries no Model or SerialNumber",
+                "ID", identity);
+            return;
+        }
+        // id = serial: the CPU's own Redfish identifier (it has no UUID).
+        tal::TelemetryAggregator::describeDevice(
+            identity, tal::nst::DeviceInfo{detail->serial, detail->model,
+                                           detail->serial});
+    }
+    catch (const std::exception& e)
+    {
+        lg2::error("NST: describing CPU {ID} failed: {E}", "ID", identity, "E",
+                   e.what());
+    }
 }
 
 } // namespace pldm::platform_mc::nst

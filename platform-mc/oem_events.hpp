@@ -18,6 +18,7 @@
 
 #include <cstdint>
 #include <string>
+#include <string_view>
 
 namespace pldm
 {
@@ -109,13 +110,20 @@ bool handlePcieTelemetryEvent(const std::string& terminus, uint16_t cpuIndex,
  * NvidiaInfo.CreateInfo over D-Bus (terminus must be ProcessorModule_0 or
  * ProcessorModule_1). (meson option satmc-inventory).
  *
+ * With NST enabled the processor Model and SerialNumber of the same JSON
+ * are handed to the nvidia-tal NST module (describeDevice) for the device
+ * the terminus streams as; this does not affect the return value.
+ *
  * @param[in] terminus      Terminus name (e.g., "ProcessorModule_0")
  * @param[in] eventData     Raw event data including the 4-byte OEM header
  * @param[in] eventDataSize Size of eventData in bytes
+ * @param[in] identity      The terminus MCTP UUID (its NST identity);
+ *                          empty when unknown, then nothing is described
  * @return true on success, false on failure
  */
 bool handleInventoryEvent(const std::string& terminusName,
-                          const uint8_t* eventData, size_t eventDataSize);
+                          const uint8_t* eventData, size_t eventDataSize,
+                          std::string_view identity = {});
 
 /**
  * @brief Handle OEM event 0xFC as SMBIOS MDR data (legacy)

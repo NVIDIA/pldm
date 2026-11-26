@@ -315,6 +315,64 @@ TEST(NstRule, CpuPowerKnobIsTheVolatileTdpCap)
     EXPECT_TRUE(tal::nst::cpu::knobs::tdp_limit_oneshot.announce);
 }
 
+TEST(NstCpuDetail, SerialIsWrittenAsRedfishShowsIt)
+{
+    // The pair observed on the VR bench, 15 Nov 2026: the value inside the
+    // inventory event JSON (persisted by nvidiainfo) and the SerialNumber
+    // Redfish serves for Processors/CPU_0.
+    EXPECT_EQ(nst::redfishCpuSerial("080581c0-14000000-7818c181-00000001"),
+              "0100000081C1187800000014C0810508");
+    EXPECT_EQ(nst::redfishCpuSerial("080581c0-14000000-7818c181-00000001"),
+              nst::redfishCpuSerial("080581C0-14000000-7818C181-00000001"));
+    // Anything that is not four hyphenated 8-digit hex words passes through.
+    EXPECT_EQ(nst::redfishCpuSerial("0100000081C1187800000014C0810508"),
+              "0100000081C1187800000014C0810508");
+    EXPECT_EQ(nst::redfishCpuSerial("080581c0_14000000_7818c181_00000001"),
+              "080581c0_14000000_7818c181_00000001");
+    EXPECT_EQ(nst::redfishCpuSerial("080581cg-14000000-7818c181-00000001"),
+              "080581cg-14000000-7818c181-00000001");
+    EXPECT_EQ(nst::redfishCpuSerial(""), "");
+}
+
+TEST(NstCpuDetail, DetailFromTheInventoryEventJson)
+{
+    constexpr std::string_view json = R"({"Processor":[{"Socket":0,
+        "Manufacturer":"NVIDIA","Model":"Vera",
+        "SerialNumber":"080581c0-14000000-7818c181-00000001"}],
+        "Memory":[],"PCIeSlots":[]})";
+    const auto detail = nst::cpuDetailFromInventoryJson(json);
+    ASSERT_TRUE(detail.has_value());
+    EXPECT_EQ(detail->model, "Vera");
+    EXPECT_EQ(detail->serial, "0100000081C1187800000014C0810508");
+
+    // A processor entry without the fields: detail with empty fields (the
+    // module keeps its current values for empty fields).
+    const auto bare =
+        nst::cpuDetailFromInventoryJson(R"({"Processor":[{"Socket":0}]})");
+    ASSERT_TRUE(bare.has_value());
+    EXPECT_TRUE(bare->model.empty());
+    EXPECT_TRUE(bare->serial.empty());
+
+    // Not JSON, no processor array, empty array: nothing to describe.
+    EXPECT_FALSE(nst::cpuDetailFromInventoryJson("not json").has_value());
+    EXPECT_FALSE(
+        nst::cpuDetailFromInventoryJson(R"({"Memory":[]})").has_value());
+    EXPECT_FALSE(
+        nst::cpuDetailFromInventoryJson(R"({"Processor":[]})").has_value());
+}
+
+TEST(NstCpuDetail, DescribeWithoutIdentityOrDetailIsANoOp)
+{
+    // No module is initialized in this test: describeDevice is a no-op in
+    // the aggregator, so these only prove the guards do not throw.
+    EXPECT_NO_THROW(
+        nst::describeCpu("", R"({"Processor":[{"Model":"Vera"}]})"));
+    EXPECT_NO_THROW(nst::describeCpu(kUuid, "not json"));
+    EXPECT_NO_THROW(nst::describeCpu(kUuid, R"({"Processor":[{"Socket":0}]})"));
+    EXPECT_NO_THROW(nst::describeCpu(kUuid, R"({"Processor":[{"Model":"Vera",
+        "SerialNumber":"080581c0-14000000-7818c181-00000001"}]})"));
+}
+
 TEST(NstRule, KnobStatusFromRc)
 {
     EXPECT_EQ(nst::knobStatusFromRc(PLDM_SUCCESS), tal::nst::KnobStatus::Ok);
