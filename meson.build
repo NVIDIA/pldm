@@ -338,6 +338,18 @@ if nst_opt.allowed()
         dependencies: nvidia_tal,
     )
         nst_missing = 'the installed nvidia-tal has no knob anchor (tal::nst::KnobMeta::anchorPath); tal.hpp is older'
+    elif not cpp.has_member(
+        'tal::nst::DeviceReadout',
+        'deviceUuidv8',
+        prefix: '#include <tal.hpp>',
+        dependencies: nvidia_tal,
+    )
+        nst_missing = 'the installed nvidia-tal has no device read-out API (tal::nst::DeviceReadout, TelemetryAggregator::onNstDeviceChanged); tal.hpp is older'
+    elif not cpp.has_header(
+        'com/nvidia/Telemetry/Nst/Device/server.hpp',
+        dependencies: phosphor_dbus_interfaces,
+    )
+        nst_missing = 'the installed phosphor-dbus-interfaces has no com.nvidia.Telemetry.Nst.Device'
     elif nst_opt.enabled()
         error('-Dnst=enabled: ' + nst_missing)
     else
@@ -534,7 +546,10 @@ if get_option('pldm-type2').enabled()
     endif
 
     if nst_enabled
-        source_files += ['platform-mc/nst_rule.cpp']
+        source_files += [
+            'platform-mc/nst_rule.cpp',
+            'platform-mc/nst_readout.cpp',
+        ]
     endif
 
 endif

@@ -327,6 +327,20 @@ int main(int argc, char** argv)
 
     // Initializing telemetry for pldmd
     pldm::shmem_utils::SharedMemoryManager::initTALNamespace();
+#ifdef ENABLE_NST
+    // After namespaceInit: the NST module keeps only a subscription made
+    // once it exists. Devices are replayed on subscription. A failure here
+    // (the D-Bus manager or the poster could not be created) leaves pldmd
+    // running without the read-out objects: no streaming, pldmd unaffected.
+    try
+    {
+        platformManager->startNstReadout();
+    }
+    catch (const std::exception& e)
+    {
+        error("NST: device read-out not started: {ERR}", "ERR", e.what());
+    }
+#endif
 #endif
 
 #ifdef LIBPLDMRESPONDER
