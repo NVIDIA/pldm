@@ -29,8 +29,10 @@
 #include "terminus_manager.hpp"
 #ifdef ENABLE_NST
 #include "nst_rule.hpp"
+#include "numeric_effecter_power_cap.hpp"
 
 #include <nst/definitions.hpp>
+#include <tal.hpp>
 #endif
 
 #include <cstring>
@@ -2580,6 +2582,25 @@ void Terminus::addNumericEffecter(
         auto effecter = std::make_shared<NumericEffecter>(
             tid, true, pdr, effecterName, systemInventoryPath, terminusManager);
         numericEffecters.emplace_back(effecter);
+#ifdef ENABLE_NST
+        // The CPU power knob (chapter 6): the volatile TDP cap effecter,
+        // declared once with the terminus identity; the module announces it
+        // and runs the Apply on this loop. ~NumericEffecter() withdraws it.
+        if (nst::isCpuPowerKnob(effecterName) &&
+            dynamic_cast<NumericEffecterWattInft*>(effecter->unitIntf.get()) !=
+                nullptr)
+        {
+            const bool accepted = tal::TelemetryAggregator::registerKnob(
+                effecter->path, PowerCapInft::interface, "PowerCap",
+                tal::nst::KnobMeta{&tal::nst::cpu::knobs::tdp_limit_oneshot,
+                                   getMctpUuid(),
+                                   {}},
+                nst::makeCpuPowerApply(effecter), nst::loopPost());
+            lg2::info("NST: CPU power knob {PATH}: {RES}", "PATH",
+                      effecter->path, "RES",
+                      accepted ? "declared" : "not accepted by the module");
+        }
+#endif
     }
     catch (const std::exception& e)
     {

@@ -22,9 +22,11 @@
 #include "platform-mc/errors.hpp"
 #include "platform-mc/numeric_effecter_base_unit.hpp"
 
+#include <phosphor-logging/lg2.hpp>
 #include <sdbusplus/server/object.hpp>
 #include <xyz/openbmc_project/Control/Power/Cap/server.hpp>
 
+#include <functional>
 #include <limits>
 
 namespace pldm
@@ -97,17 +99,53 @@ class NumericEffecterWattInft : public NumericEffecterBaseUnit, PowerCapInft
      */
     uint32_t powerCap(uint32_t value) override
     {
-        if (value > PowerCapInft::maxPowerCapValue() ||
-            value < PowerCapInft::minPowerCapValue())
-        {
-            throw errors::InvalidArgument("PowerCap", "Out of range");
-        }
+        checkSettable(value);
 
         double newValue = value;
         stdexec::start_detached(
             effecter.setNumericEffecterValue(effecter.baseToRaw(newValue)),
             exec::default_task_context<void>(exec::inline_scheduler{}));
         return PowerCapInft::powerCap();
+    }
+
+    /** The same write as powerCap(uint32_t), with the outcome reported
+     *  through done(rc) instead of fire-and-forget; used by the NST knob
+     *  (nst_rule.cpp). rc is the setNumericEffecterValue() result:
+     *  PLDM_SUCCESS, a completion code from the terminus, or the requester
+     *  rc (PLDM_ERROR_NOT_READY on a response timeout); an exception or a
+     *  cancellation inside the task reports PLDM_ERROR. done is called
+     *  exactly once: an exception thrown by done itself is logged and
+     *  swallowed, so the error path does not call it a second time.
+     *  Throws errors::InvalidArgument for a value outside the PDR range,
+     *  like powerCap(); done is then not called. Call on the event loop.
+     */
+    void setPowerCapAsync(uint32_t value, std::function<void(int)> done)
+    {
+        checkSettable(value);
+
+        double newValue = value;
+        // The three continuations copy the std::function; the clang static
+        // analyser loses the heap-held functor inside the detached operation
+        // state and reports clang-analyzer-cplusplus.NewDeleteLeaks (false
+        // positive, the state owns and frees the copies).
+        // NOLINTBEGIN(clang-analyzer-cplusplus.NewDeleteLeaks)
+        stdexec::start_detached(
+            effecter.setNumericEffecterValue(effecter.baseToRaw(newValue)) |
+                stdexec::then([done](int rc) {
+                    try
+                    {
+                        done(rc);
+                    }
+                    catch (const std::exception& e)
+                    {
+                        lg2::error("PowerCap write completion threw: {ERR}",
+                                   "ERR", e.what());
+                    }
+                }) |
+                stdexec::upon_error([done](auto&&) { done(PLDM_ERROR); }) |
+                stdexec::upon_stopped([done] { done(PLDM_ERROR); }),
+            exec::default_task_context<void>(exec::inline_scheduler{}));
+        // NOLINTEND(clang-analyzer-cplusplus.NewDeleteLeaks)
     }
 
     /** set the new value to terminus, and update dbus in
@@ -128,6 +166,17 @@ class NumericEffecterWattInft : public NumericEffecterBaseUnit, PowerCapInft
             effecter.setNumericEffecterEnable(newState),
             exec::default_task_context<void>(exec::inline_scheduler{}));
         return PowerCapInft::powerCapEnable();
+    }
+
+  private:
+    /** The PDR settable range, the one check every write goes through. */
+    void checkSettable(uint32_t value) const
+    {
+        if (value > PowerCapInft::maxPowerCapValue() ||
+            value < PowerCapInft::minPowerCapValue())
+        {
+            throw errors::InvalidArgument("PowerCap", "Out of range");
+        }
     }
 };
 

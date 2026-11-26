@@ -33,23 +33,36 @@
  * tested there (lib/nst/test/nst_module_test.cpp).
  */
 
+#include "libpldm/base.h"
 #include "libpldm/entity.h"
 #include "libpldm/platform.h"
 
+#include "common/instance_id.hpp"
 #include "common/shared_mem_manager.hpp"
 #include "common/types.hpp"
+#include "mock_terminus_manager.hpp"
 #include "platform-mc/nst_rule.hpp"
+#include "platform-mc/numeric_effecter.hpp"
+#include "platform-mc/numeric_effecter_power_cap.hpp"
 #include "platform-mc/numeric_sensor.hpp"
+#include "requester/handler.hpp"
+#include "test/test_instance_id.hpp"
 
 #include <nst/definitions.hpp>
+#include <sdeventplus/event.hpp>
 
+#include <chrono>
+#include <limits>
+#include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include <gtest/gtest.h>
 
 using namespace pldm::platform_mc;
+using namespace std::chrono_literals;
 
 namespace
 {
@@ -81,6 +94,127 @@ std::shared_ptr<pldm_numeric_sensor_value_pdr> makeNumericSensorPdr(
     pdr->range_field_support.byte = 0;
     return pdr;
 }
+
+std::shared_ptr<pldm_numeric_effecter_value_pdr> makeWattEffecterPdr(
+    uint16_t effecterId)
+{
+    auto pdr = std::make_shared<pldm_numeric_effecter_value_pdr>();
+    pdr->effecter_id = effecterId;
+    pdr->entity_type = PLDM_ENTITY_PROC;
+    pdr->entity_instance = 1;
+    pdr->container_id = 1;
+    pdr->base_unit = PLDM_SENSOR_UNIT_WATTS;
+    pdr->unit_modifier = 0;
+    pdr->effecter_data_size = PLDM_EFFECTER_DATA_SIZE_UINT16;
+    pdr->resolution = 1.0f;
+    pdr->offset = 0.0f;
+    pdr->range_field_format = PLDM_RANGE_FIELD_FORMAT_UINT16;
+    pdr->range_field_support.byte = 0x1F;
+    pdr->max_settable.value_u16 = 600;
+    pdr->min_settable.value_u16 = 50;
+    pdr->nominal_value.value_u16 = 500;
+    pdr->normal_max.value_u16 = 600;
+    pdr->normal_min.value_u16 = 50;
+    pdr->rated_max.value_u16 = 600;
+    pdr->rated_min.value_u16 = 50;
+    return pdr;
+}
+
+std::vector<uint8_t> makeSetNumericEffecterValueResp(uint8_t completionCode)
+{
+    std::vector<uint8_t> response(
+        sizeof(pldm_msg_hdr) + PLDM_SET_NUMERIC_EFFECTER_VALUE_RESP_BYTES, 0);
+    auto* responseMsg = reinterpret_cast<pldm_msg*>(response.data());
+    EXPECT_EQ(PLDM_SUCCESS, encode_set_numeric_effecter_value_resp(
+                                0, completionCode, responseMsg,
+                                PLDM_SET_NUMERIC_EFFECTER_VALUE_RESP_BYTES));
+    return response;
+}
+
+std::vector<uint8_t> makeGetNumericEffecterValueResp()
+{
+    union_effecter_data_size pending{};
+    union_effecter_data_size present{};
+    pending.value_u16 = 550;
+    present.value_u16 = 550;
+    const size_t payloadLen =
+        PLDM_GET_NUMERIC_EFFECTER_VALUE_MIN_RESP_BYTES + 2;
+    std::vector<uint8_t> response(sizeof(pldm_msg_hdr) + payloadLen, 0);
+    auto* responseMsg = reinterpret_cast<pldm_msg*>(response.data());
+    EXPECT_EQ(PLDM_SUCCESS,
+              encode_get_numeric_effecter_value_resp(
+                  0, PLDM_SUCCESS, PLDM_EFFECTER_DATA_SIZE_UINT16,
+                  EFFECTER_OPER_STATE_ENABLED_NOUPDATEPENDING,
+                  reinterpret_cast<uint8_t*>(&pending),
+                  reinterpret_cast<uint8_t*>(&present), responseMsg,
+                  payloadLen));
+    return response;
+}
+
+/** The knob bridge against the mock terminus manager: the effecter write
+ *  completes inline, so Apply reports before returning. */
+struct NstKnobBridgeTest : testing::Test
+{
+    NstKnobBridgeTest() :
+        event(sdeventplus::Event::get_default()),
+        reqHandler(nullptr, event, instanceIdDb, false, std::chrono::seconds(1),
+                   2, std::chrono::milliseconds(100)),
+        terminusManager(event, reqHandler, instanceIdDb, termini, 0x8, nullptr)
+    {}
+
+    void SetUp() override
+    {
+        const pldm::MctpInfo mctpInfo(
+            12, kUuid, "xyz.openbmc_project.MCTP.Endpoint.MediaTypes.PCIe", 1,
+            std::nullopt, "xyz.openbmc_project.MCTP.Endpoint.BindingTypes.PCIe",
+            std::nullopt);
+        ASSERT_TRUE(terminusManager.mapTid(mctpInfo, kTid).has_value());
+    }
+
+    /** What Terminus::addNumericEffecter() creates for one watt effecter,
+     *  with the PDR settable range as the CPU reports it. */
+    std::shared_ptr<NumericEffecter> makeEffecter(const std::string& name)
+    {
+        auto pdr = makeWattEffecterPdr(nextId++);
+        auto effecter = std::make_shared<NumericEffecter>(
+            kTid, true, pdr, name, std::string{kInventoryPath},
+            terminusManager);
+        if (auto* watt = dynamic_cast<NumericEffecterWattInft*>(
+                effecter->unitIntf.get()))
+        {
+            watt->pdrMinSettable(50);
+            watt->pdrMaxSettable(600);
+        }
+        return effecter;
+    }
+
+    /** Run an Apply and return what it reported. */
+    static std::optional<tal::nst::KnobStatus> run(
+        const tal::nst::KnobApply& apply, double watts)
+    {
+        std::optional<tal::nst::KnobStatus> result;
+        apply(watts, [&result](tal::nst::KnobStatus s) {
+            EXPECT_FALSE(result.has_value()) << "done called twice";
+            result = s;
+        });
+        return result;
+    }
+
+    void expectOkWrite()
+    {
+        auto response = makeSetNumericEffecterValueResp(PLDM_SUCCESS);
+        ASSERT_EQ(PLDM_SUCCESS, terminusManager.enqueueResponse(response));
+        response = makeGetNumericEffecterValueResp();
+        ASSERT_EQ(PLDM_SUCCESS, terminusManager.enqueueResponse(response));
+    }
+
+    sdeventplus::Event event;
+    TestInstanceIdDb instanceIdDb;
+    pldm::requester::Handler<pldm::requester::Request> reqHandler;
+    std::map<pldm::tid_t, std::shared_ptr<Terminus>> termini;
+    MockTerminusManager terminusManager;
+    uint16_t nextId = 0x100;
+};
 
 } // namespace
 
@@ -163,6 +297,39 @@ TEST(NstRule, DefinitionFromEntityTypeAndAuxName)
               &tal::nst::cpu::power);
 }
 
+TEST(NstRule, CpuPowerKnobIsTheVolatileTdpCap)
+{
+    EXPECT_TRUE(
+        nst::isCpuPowerKnob("ProcessorModule_0_CPU_0_TDPPowerVolatile_0"));
+    EXPECT_TRUE(nst::isCpuPowerKnob("CPU_1_TDPPowerVolatile_0"));
+    EXPECT_FALSE(
+        nst::isCpuPowerKnob("ProcessorModule_0_CPU_0_TDPPowerNonvolatile_0"));
+    EXPECT_FALSE(
+        nst::isCpuPowerKnob("ProcessorModule_0_CPU_0_EDPpPowerVolatile_0"));
+    EXPECT_FALSE(nst::isCpuPowerKnob("TDPPowerVolatile"));
+    // The knob the terminus declares is the catalog's one-shot TDP limit.
+    EXPECT_EQ(tal::nst::cpu::knobs::tdp_limit_oneshot.schemaId,
+              tal::nst::cpu::schema_id);
+    EXPECT_EQ(tal::nst::cpu::knobs::tdp_limit_oneshot.type,
+              tal::nst::KnobType::CPUPower);
+    EXPECT_TRUE(tal::nst::cpu::knobs::tdp_limit_oneshot.announce);
+}
+
+TEST(NstRule, KnobStatusFromRc)
+{
+    EXPECT_EQ(nst::knobStatusFromRc(PLDM_SUCCESS), tal::nst::KnobStatus::Ok);
+    EXPECT_EQ(nst::knobStatusFromRc(PLDM_ERROR_INVALID_DATA),
+              tal::nst::KnobStatus::InvalidValue);
+    EXPECT_EQ(nst::knobStatusFromRc(PLDM_ERROR_NOT_READY),
+              tal::nst::KnobStatus::Timeout);
+    EXPECT_EQ(nst::knobStatusFromRc(PLDM_ERROR_UNSUPPORTED_PLDM_CMD),
+              tal::nst::KnobStatus::Unsupported);
+    EXPECT_EQ(nst::knobStatusFromRc(PLDM_ERROR), tal::nst::KnobStatus::Failed);
+    EXPECT_EQ(nst::knobStatusFromRc(PLDM_ERROR_INVALID_LENGTH),
+              tal::nst::KnobStatus::Failed);
+    EXPECT_EQ(nst::knobStatusFromRc(-1), tal::nst::KnobStatus::Failed);
+}
+
 // ------------------------------------------------------------ feed record
 
 TEST(NstFeedRecord, SensorFactsRideOnEveryRecord)
@@ -219,4 +386,124 @@ TEST(NstFeedRecord, SensorFactsRideOnEveryRecord)
     // viewing a buffer that is gone.
     streamed.reset();
     EXPECT_EQ(SharedMemoryManager::pendingCount(), 0u);
+}
+
+// ------------------------------------------------------------ knob bridge
+
+TEST_F(NstKnobBridgeTest, ApplyWritesTheEffecterAndReportsOk)
+{
+    auto effecter = makeEffecter("ProcessorModule_0_CPU_0_TDPPowerVolatile_0");
+    auto apply = nst::makeCpuPowerApply(effecter);
+    ASSERT_TRUE(apply);
+    expectOkWrite();
+
+    EXPECT_EQ(run(apply, 550.0), tal::nst::KnobStatus::Ok);
+    // One SetNumericEffecterValue (then the read-back) went to the terminus.
+    ASSERT_GE(terminusManager.requests.size(), 1u);
+    const auto* req =
+        reinterpret_cast<const pldm_msg*>(terminusManager.requests[0].data());
+    EXPECT_EQ(req->hdr.command, PLDM_SET_NUMERIC_EFFECTER_VALUE);
+}
+
+TEST_F(NstKnobBridgeTest, ApplyReportsTheTerminusCompletionCode)
+{
+    auto effecter = makeEffecter("ProcessorModule_0_CPU_0_TDPPowerVolatile_0");
+    auto apply = nst::makeCpuPowerApply(effecter);
+
+    auto response = makeSetNumericEffecterValueResp(PLDM_ERROR_INVALID_DATA);
+    ASSERT_EQ(PLDM_SUCCESS, terminusManager.enqueueResponse(response));
+    response = makeGetNumericEffecterValueResp();
+    ASSERT_EQ(PLDM_SUCCESS, terminusManager.enqueueResponse(response));
+    EXPECT_EQ(run(apply, 550.0), tal::nst::KnobStatus::InvalidValue);
+
+    response = makeSetNumericEffecterValueResp(PLDM_ERROR_UNSUPPORTED_PLDM_CMD);
+    ASSERT_EQ(PLDM_SUCCESS, terminusManager.enqueueResponse(response));
+    response = makeGetNumericEffecterValueResp();
+    ASSERT_EQ(PLDM_SUCCESS, terminusManager.enqueueResponse(response));
+    EXPECT_EQ(run(apply, 550.0), tal::nst::KnobStatus::Unsupported);
+}
+
+TEST_F(NstKnobBridgeTest, ApplyRejectsOutOfRangeWithoutAWrite)
+{
+    auto effecter = makeEffecter("ProcessorModule_0_CPU_0_TDPPowerVolatile_0");
+    auto apply = nst::makeCpuPowerApply(effecter);
+
+    EXPECT_EQ(run(apply, 1000.0),
+              tal::nst::KnobStatus::InvalidValue); // above the PDR max
+    EXPECT_EQ(run(apply, 10.0),
+              tal::nst::KnobStatus::InvalidValue); // below the PDR min
+    EXPECT_EQ(run(apply, -5.0), tal::nst::KnobStatus::InvalidValue);
+    EXPECT_EQ(run(apply, std::numeric_limits<double>::quiet_NaN()),
+              tal::nst::KnobStatus::InvalidValue);
+    EXPECT_EQ(run(apply, 5e9), tal::nst::KnobStatus::InvalidValue);
+    EXPECT_TRUE(terminusManager.requests.empty());
+}
+
+TEST_F(NstKnobBridgeTest, ApplyFailsWhenTheWriteFails)
+{
+    auto effecter = makeEffecter("ProcessorModule_0_CPU_0_TDPPowerVolatile_0");
+    auto apply = nst::makeCpuPowerApply(effecter);
+    // No response queued: the mock manager fails the exchange.
+    EXPECT_EQ(run(apply, 550.0), tal::nst::KnobStatus::Failed);
+    EXPECT_EQ(terminusManager.requests.size(), 1u);
+}
+
+TEST_F(NstKnobBridgeTest, ApplyAfterTheEffecterIsGoneFails)
+{
+    auto effecter = makeEffecter("ProcessorModule_0_CPU_0_TDPPowerVolatile_0");
+    auto apply = nst::makeCpuPowerApply(effecter); // the module's copy
+
+    // The terminus drops the object while a request is on its way.
+    effecter.reset();
+
+    EXPECT_EQ(run(apply, 550.0), tal::nst::KnobStatus::Failed);
+    EXPECT_TRUE(terminusManager.requests.empty());
+}
+
+TEST_F(NstKnobBridgeTest, ApplyKeepsTheEffecterAliveUntilDone)
+{
+    // The only strong reference is the one pldmd's terminus holds.
+    auto owner = makeEffecter("ProcessorModule_0_CPU_0_TDPPowerVolatile_0");
+    std::weak_ptr<NumericEffecter> weak = owner;
+    auto apply = nst::makeCpuPowerApply(owner);
+    ASSERT_EQ(weak.use_count(), 1);
+    expectOkWrite();
+
+    int calls = 0;
+    std::optional<tal::nst::KnobStatus> status;
+    apply(550.0, [&](tal::nst::KnobStatus s) {
+        ++calls;
+        status = s;
+        // A PDR-repository-changed event lands while the write is still
+        // being completed: the terminus drops its only reference ...
+        owner.reset();
+        // ... and the effecter outlives it, held by the write's completion,
+        // so the coroutine that refers to it finishes on a live object.
+        EXPECT_FALSE(weak.expired());
+        EXPECT_GE(weak.use_count(), 1);
+    });
+    EXPECT_EQ(calls, 1);
+    EXPECT_EQ(status, tal::nst::KnobStatus::Ok);
+    ASSERT_GE(terminusManager.requests.size(), 1u);
+    const auto* req =
+        reinterpret_cast<const pldm_msg*>(terminusManager.requests[0].data());
+    EXPECT_EQ(req->hdr.command, PLDM_SET_NUMERIC_EFFECTER_VALUE);
+    // Released once the write has finished; the Apply holds it weakly only.
+    EXPECT_TRUE(weak.expired());
+}
+
+TEST_F(NstKnobBridgeTest, PostRunsTheJobOnTheEventLoop)
+{
+    const auto post = nst::loopPost();
+    ASSERT_TRUE(post);
+
+    bool ran = false;
+    post([&ran] { ran = true; });
+    EXPECT_FALSE(ran); // queued, not run on the caller
+
+    for (int i = 0; i < 10 && !ran; ++i)
+    {
+        event.run(sdeventplus::SdEventDuration{100000});
+    }
+    EXPECT_TRUE(ran);
 }
