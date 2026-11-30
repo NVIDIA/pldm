@@ -208,6 +208,12 @@ static void notifyFwUpdateSendComplete(FwManagerT* fwMgr, pldm_tid_t tid,
 
 int main(int argc, char** argv)
 {
+    // Block SIGUSR1 before any thread exists: the flight recorder reads it
+    // through the signalfd source below, and a signal mask is inherited only
+    // by threads created after it is set. A thread started earlier would
+    // take the default action and end the process.
+    stdplus::signal::block(SIGUSR1);
+
     bool verbose = false;
     bool fwDebug = false;
 #ifdef PLDM_TYPE2
@@ -740,7 +746,6 @@ int main(int argc, char** argv)
         hostPDRHandler->setHostFirmwareCondition();
     }
 #endif
-    stdplus::signal::block(SIGUSR1);
     sdeventplus::source::Signal sigUsr1(
         event, SIGUSR1,
         [](Signal& signal, const struct signalfd_siginfo* info) {
