@@ -220,3 +220,22 @@ TEST(NstParticipantFailure, AFailingSignalDoesNotPropagateOutOfApply)
     EXPECT_TRUE(change.changed.empty());
     EXPECT_TRUE(change.values.empty());
 }
+
+TEST(NstParticipantState, AValueOutsideTheModuleEnumerationMapsToAFailure)
+{
+    // A newer module may report a value this build does not know: the
+    // object then shows the failure states rather than a guess.
+    const auto state = static_cast<tal::nst::ParticipantState>(0x7F);
+    const auto reason = static_cast<tal::nst::ParticipantReason>(0x7F);
+    EXPECT_EQ(toDbusState(state), ParticipantState::Failed);
+    EXPECT_EQ(toDbusReason(reason), ParticipantReason::InvalidConfiguration);
+}
+
+TEST_F(NstParticipantTest, SubscribingWithoutAModuleLeavesTheObjectAlone)
+{
+    // No NST module exists in the unit test process: the library keeps no
+    // subscription and calls nothing back.
+    EXPECT_NO_THROW(publisher.subscribe());
+    EXPECT_EQ(publisher.object().state(), ParticipantState::Stopped);
+    EXPECT_EQ(publisher.object().reason(), ParticipantReason::LibraryNotReady);
+}

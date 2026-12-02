@@ -40,6 +40,7 @@
 #include "common/instance_id.hpp"
 #include "common/shared_mem_manager.hpp"
 #include "common/types.hpp"
+#include "errors.hpp"
 #include "mock_terminus_manager.hpp"
 #include "platform-mc/nst_rule.hpp"
 #include "platform-mc/numeric_effecter.hpp"
@@ -56,6 +57,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -377,6 +379,49 @@ TEST(NstCpuDetail, DescribeWithoutIdentityOrDetailIsANoOp)
         "SerialNumber":"080581c0-14000000-7818c181-00000001"}]})"));
 }
 
+TEST(NstCpuDetail, MalformedInventoryJsonYieldsNoDetailOrPartialDetail)
+{
+    // Valid JSON that is not an object, a processor list that is not a
+    // list, and a first entry that is not an object: nothing to describe.
+    EXPECT_FALSE(nst::cpuDetailFromInventoryJson("[]").has_value());
+    EXPECT_FALSE(nst::cpuDetailFromInventoryJson("42").has_value());
+    EXPECT_FALSE(
+        nst::cpuDetailFromInventoryJson(R"({"Processor":1})").has_value());
+    EXPECT_FALSE(
+        nst::cpuDetailFromInventoryJson(R"({"Processor":[1]})").has_value());
+
+    // Fields of the wrong type are ignored; the entry still parses.
+    const auto wrongTypes = nst::cpuDetailFromInventoryJson(
+        R"({"Processor":[{"Model":5,"SerialNumber":7}]})");
+    ASSERT_TRUE(wrongTypes.has_value());
+    EXPECT_TRUE(wrongTypes->model.empty());
+    EXPECT_TRUE(wrongTypes->serial.empty());
+
+    // Only one of the two present.
+    const auto modelOnly =
+        nst::cpuDetailFromInventoryJson(R"({"Processor":[{"Model":"Vera"}]})");
+    ASSERT_TRUE(modelOnly.has_value());
+    EXPECT_EQ(modelOnly->model, "Vera");
+    EXPECT_TRUE(modelOnly->serial.empty());
+    const auto serialOnly = nst::cpuDetailFromInventoryJson(
+        R"({"Processor":[{"SerialNumber":"abc"}]})");
+    ASSERT_TRUE(serialOnly.has_value());
+    EXPECT_TRUE(serialOnly->model.empty());
+    EXPECT_EQ(serialOnly->serial, "abc");
+
+    // A serial with no hex digit in a word is passed through as it is.
+    EXPECT_EQ(nst::redfishCpuSerial("gggggggg-14000000-7818c181-00000001"),
+              "gggggggg-14000000-7818c181-00000001");
+
+    // With one field present the device is still described; the module
+    // keeps its current value for the empty one. No module here, so this
+    // only proves the paths do not throw.
+    EXPECT_NO_THROW(
+        nst::describeCpu(kIdentity, R"({"Processor":[{"Model":"Vera"}]})"));
+    EXPECT_NO_THROW(nst::describeCpu(
+        kIdentity, R"({"Processor":[{"SerialNumber":"abc"}]})"));
+}
+
 TEST(NstRule, KnobStatusFromRc)
 {
     EXPECT_EQ(nst::knobStatusFromRc(PLDM_SUCCESS), tal::nst::KnobStatus::Ok);
@@ -526,6 +571,90 @@ TEST(NstFeedRecord, SensorFactsRideOnEveryRecord)
     EXPECT_EQ(SharedMemoryManager::pendingCount(), 0u);
 }
 
+TEST(NstFeedRecord, NothingIsQueuedWhileTheInventoryIsTheDefaultOne)
+{
+    using pldm::shmem_utils::SharedMemoryManager;
+    SharedMemoryManager::updateAggregateTelemetryOnTAL();
+    ASSERT_EQ(SharedMemoryManager::pendingCount(), 0u);
+
+    // A streamed sensor whose entity inventory is not resolved yet (still
+    // on the system-chassis fallback) is not handed to nvidia-tal.
+    std::string inventoryPath = kInventoryPath;
+    std::string name = "ProcessorModule_0_CPU_0_Power_0";
+    auto sensor = std::make_shared<NumericSensor>(
+        kTid, true,
+        makeNumericSensorPdr(0x2F0, PLDM_ENTITY_PROC, PLDM_SENSOR_UNIT_WATTS),
+        name, inventoryPath, nullptr);
+    sensor->setNstFacts(&tal::nst::cpu::power, kIdentity);
+    sensor->updateReading(true, true, 10.0);
+    EXPECT_EQ(SharedMemoryManager::pendingCount(), 0u);
+
+    // The unavailable reading of a resolved sensor is queued, flagged.
+    sensor->setInventoryPaths({kInventoryPath}, false);
+    sensor->updateReading(false, false,
+                          std::numeric_limits<double>::quiet_NaN());
+    EXPECT_EQ(SharedMemoryManager::pendingCount(), 1u);
+    SharedMemoryManager::updateAggregateTelemetryOnTAL();
+}
+
+TEST(NstFeedRecord, RemovingTheValueInterfaceFlushesTheQueuedBatchFirst)
+{
+    using pldm::shmem_utils::SharedMemoryManager;
+    SharedMemoryManager::updateAggregateTelemetryOnTAL();
+    ASSERT_EQ(SharedMemoryManager::pendingCount(), 0u);
+
+    // A streamed sensor on the Sensor.Value interface and one on the
+    // Metric.Value interface (counts): removing the interface hands the
+    // queued record to nvidia-tal while the sensor's identity buffer and
+    // interface name are still there, then withdraws the registration.
+    const std::vector<std::string> inventory{kInventoryPath};
+    std::string inventoryPath = kInventoryPath;
+    struct Case
+    {
+        uint8_t unit;
+        std::string name;
+    };
+    const std::vector<Case> cases{
+        {PLDM_SENSOR_UNIT_WATTS, "ProcessorModule_0_CPU_0_Power_0"},
+        {PLDM_SENSOR_UNIT_COUNTS, "ProcessorModule_0_CPU_0_Count_0"}};
+    uint16_t id = 0x300;
+    for (const auto& c : cases)
+    {
+        std::string name = c.name;
+        auto sensor = std::make_shared<NumericSensor>(
+            kTid, true, makeNumericSensorPdr(id++, PLDM_ENTITY_PROC, c.unit),
+            name, inventoryPath, nullptr);
+        sensor->setNstFacts(&tal::nst::cpu::power, kIdentity);
+        sensor->setInventoryPaths(inventory, false);
+        sensor->updateReading(true, true, 10.0);
+        ASSERT_EQ(SharedMemoryManager::pendingCount(), 1u) << c.name;
+
+        sensor->removeValueIntf();
+        EXPECT_EQ(SharedMemoryManager::pendingCount(), 0u) << c.name;
+
+        // Nothing left to withdraw: a second removal and the destructor
+        // do not touch the gone interface again.
+        sensor->removeValueIntf();
+        sensor.reset();
+        EXPECT_EQ(SharedMemoryManager::pendingCount(), 0u) << c.name;
+    }
+
+    // A sensor that is not streamed queued no identity view: removing its
+    // interface leaves the batch alone.
+    std::string plainName = "ProcessorModule_0_HSC_0_Power_0";
+    auto plain = std::make_shared<NumericSensor>(
+        kTid, true,
+        makeNumericSensorPdr(id++, PLDM_ENTITY_SYS_BOARD,
+                             PLDM_SENSOR_UNIT_WATTS),
+        plainName, inventoryPath, nullptr);
+    plain->setInventoryPaths(inventory, false);
+    plain->updateReading(true, true, 10.0);
+    ASSERT_EQ(SharedMemoryManager::pendingCount(), 1u);
+    plain->removeValueIntf();
+    EXPECT_EQ(SharedMemoryManager::pendingCount(), 1u);
+    SharedMemoryManager::updateAggregateTelemetryOnTAL();
+}
+
 // ------------------------------------------------------------ knob bridge
 
 TEST_F(NstKnobBridgeTest, ApplyWritesTheEffecterAndReportsOk)
@@ -628,6 +757,48 @@ TEST_F(NstKnobBridgeTest, ApplyKeepsTheEffecterAliveUntilDone)
     EXPECT_EQ(req->hdr.command, PLDM_SET_NUMERIC_EFFECTER_VALUE);
     // Released once the write has finished; the Apply holds it weakly only.
     EXPECT_TRUE(weak.expired());
+}
+
+TEST_F(NstKnobBridgeTest, ACompletionThatThrowsIsSwallowedAndCalledOnce)
+{
+    auto effecter = makeEffecter("ProcessorModule_0_CPU_0_TDPPowerVolatile_0");
+    auto* watt =
+        dynamic_cast<NumericEffecterWattInft*>(effecter->unitIntf.get());
+    ASSERT_NE(watt, nullptr);
+    expectOkWrite();
+
+    int calls = 0;
+    int rc = -1;
+    EXPECT_NO_THROW(watt->setPowerCapAsync(550, [&](int r) {
+        ++calls;
+        rc = r;
+        throw std::runtime_error("completion failed");
+    }));
+    EXPECT_EQ(calls, 1);
+    EXPECT_EQ(rc, PLDM_SUCCESS);
+
+    // Out of the PDR range: thrown to the caller, done never called.
+    calls = 0;
+    EXPECT_THROW(watt->setPowerCapAsync(1000, [&](int) { ++calls; }),
+                 errors::InvalidArgument);
+    EXPECT_EQ(calls, 0);
+}
+
+TEST_F(NstKnobBridgeTest, ApplyOnAnEffecterWithoutAWattInterfaceIsUnsupported)
+{
+    // An effecter whose PDR unit is not watts has no PowerCap interface to
+    // write through.
+    auto pdr = makeWattEffecterPdr(nextId++);
+    pdr->base_unit = PLDM_SENSOR_UNIT_NONE;
+    auto effecter = std::make_shared<NumericEffecter>(
+        kTid, true, pdr, "ProcessorModule_0_CPU_0_TDPPowerVolatile_0",
+        std::string{kInventoryPath}, terminusManager);
+    ASSERT_EQ(dynamic_cast<NumericEffecterWattInft*>(effecter->unitIntf.get()),
+              nullptr);
+    auto apply = nst::makeCpuPowerApply(effecter);
+
+    EXPECT_EQ(run(apply, 550.0), tal::nst::KnobStatus::Unsupported);
+    EXPECT_TRUE(terminusManager.requests.empty());
 }
 
 TEST_F(NstKnobBridgeTest, PostRunsTheJobOnTheEventLoop)

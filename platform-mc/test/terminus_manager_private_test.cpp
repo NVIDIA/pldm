@@ -791,6 +791,29 @@ TEST_F(TerminusManagerPrivateTest, applyTerminusConfigSetsTheNstPosition)
               termini[24]->sensorNameFor(PLDM_ENTITY_PROC, "Power_0"));
 }
 
+TEST_F(TerminusManagerPrivateTest,
+       anInstanceOutsideThePositionRangeGivesNoNstIdentity)
+{
+    // A configured instance that is negative or does not fit the position
+    // type leaves the terminus without a position, hence without an NST
+    // identity.
+    for (const auto& [tid, inst] :
+         {std::pair{14, -1}, std::pair{24, 70000}, std::pair{34, 65535}})
+    {
+        MctpInfo mctpInfo = namedMctpInfo(tid, "ProcessorModule_0");
+        ASSERT_TRUE(terminusManager.mapTid(mctpInfo, tid).has_value());
+        UUID uuid(std::get<1>(mctpInfo));
+        termini[tid] = std::make_shared<platform_mc::Terminus>(
+            tid, 1 << PLDM_BASE | 1 << PLDM_PLATFORM, uuid, terminusManager);
+        terminusManager.eidToTerminusConfigMap[tid] =
+            platform_mc::TerminusConfigEntry{inst, "ProcessorModule_0", 0};
+        terminusManager.applyTerminusConfig(tid, tid);
+    }
+    EXPECT_TRUE(termini[14]->nstIdentity().empty());
+    EXPECT_TRUE(termini[24]->nstIdentity().empty());
+    EXPECT_EQ("CPU_65535", termini[34]->nstIdentity());
+}
+
 TEST_F(TerminusManagerPrivateTest, loadTerminusConfigFromEmAppliesLateConfigs)
 {
     using ::testing::_;

@@ -47,6 +47,10 @@
 #pragma clang diagnostic pop
 #endif
 #include "mock_terminus_manager.hpp"
+#ifdef ENABLE_NST
+#include "platform-mc/nst_rule.hpp"
+#include "platform-mc/numeric_effecter_power_cap.hpp"
+#endif
 #include "platform-mc/platform_manager.hpp"
 #include "platform-mc/sensor_manager.hpp"
 #include "test/test_instance_id.hpp"
@@ -71,6 +75,10 @@
 #include <stdexcept>
 #include <type_traits>
 #include <utility>
+
+#ifdef ENABLE_NST
+#include <nst/definitions.hpp>
+#endif
 
 #include <gmock/gmock-matchers.h>
 #include <gtest/gtest.h>
@@ -8767,6 +8775,114 @@ TEST_F(TerminusTest, removeModifiedPdrObjectsRemovesEachObjectKind)
     EXPECT_TRUE(terminus.oemEnergyCountNumericSensorPdrs.empty());
 }
 
+TEST_F(TerminusTest, removeModifiedPdrObjectsKeepsOtherObjectsAndEmptySlots)
+{
+    std::string uuid("00000000-0000-0000-0000-000000000551");
+    Terminus terminus(0x58, 1 << PLDM_BASE | 1 << PLDM_PLATFORM, uuid,
+                      terminusManager);
+    terminus.setTerminusName("RemoveSelectiveTerminus");
+
+    // Two sets of objects: ids 0x610..0x614 are modified, ids 0x620..0x624
+    // stay.
+    for (const uint16_t base : {0x610, 0x620})
+    {
+        terminus.pdrs.emplace_back(makeSensorAuxNamePdr(base));
+        terminus.pdrs.emplace_back(makeStateSensorPdr(
+            base, PLDM_ENTITY_SYS_BOARD, PLDM_STATESET_ID_HEALTHSTATE, true));
+        terminus.pdrs.emplace_back(makeNumericSensorPdrBytes(base + 1));
+        terminus.pdrs.emplace_back(makeNvidiaEnergyCountOemPdr(base + 2));
+        const std::string suffix = std::to_string(base);
+        terminus.pdrs.emplace_back(makeNamedAuxNamePdr(
+            base + 3, PLDM_EFFECTER_AUXILIARY_NAMES_PDR, "NumEff" + suffix));
+        terminus.pdrs.emplace_back(makeNumericEffecterPdr(base + 3, true));
+        terminus.pdrs.emplace_back(makeNamedAuxNamePdr(
+            base + 4, PLDM_EFFECTER_AUXILIARY_NAMES_PDR, "StateEff" + suffix));
+        terminus.pdrs.emplace_back(makeStateEffecterPdr(
+            base + 4, PLDM_ENTITY_SYS_BOARD, PLDM_STATESET_ID_HEALTHSTATE));
+    }
+    ASSERT_TRUE(terminus.parsePDRs());
+    ASSERT_EQ(4u, terminus.numericSensors.size());
+    ASSERT_EQ(2u, terminus.stateSensors.size());
+    ASSERT_EQ(2u, terminus.numericEffecters.size());
+    ASSERT_EQ(2u, terminus.stateEffecters.size());
+
+    // Empty slots in every cache: skipped, never dereferenced.
+    terminus.numericSensors.push_back(nullptr);
+    terminus.stateSensors.push_back(nullptr);
+    terminus.numericEffecters.push_back(nullptr);
+    terminus.stateEffecters.push_back(nullptr);
+    terminus.numericSensorPdrs.push_back(nullptr);
+    terminus.numericEffecterPdrs.push_back(nullptr);
+    terminus.oemEnergyCountNumericSensorPdrs.push_back(nullptr);
+    const auto numericSensorPdrCount = terminus.numericSensorPdrs.size();
+    const auto numericEffecterPdrCount = terminus.numericEffecterPdrs.size();
+    const auto energyPdrCount = terminus.oemEnergyCountNumericSensorPdrs.size();
+
+    terminus.removeModifiedPdrObjects(
+        {makeStateSensorPdr(0x610, PLDM_ENTITY_SYS_BOARD,
+                            PLDM_STATESET_ID_HEALTHSTATE, true),
+         makeNumericSensorPdrBytes(0x611), makeNvidiaEnergyCountOemPdr(0x612),
+         makeNumericEffecterPdr(0x613, true),
+         makeStateEffecterPdr(0x614, PLDM_ENTITY_SYS_BOARD,
+                              PLDM_STATESET_ID_HEALTHSTATE)});
+
+    // The modified ones are gone, the others and the empty slots are kept.
+    EXPECT_EQ(2u + 1u, terminus.numericSensors.size());
+    EXPECT_EQ(1u + 1u, terminus.stateSensors.size());
+    EXPECT_EQ(1u + 1u, terminus.numericEffecters.size());
+    EXPECT_EQ(1u + 1u, terminus.stateEffecters.size());
+    EXPECT_EQ(numericSensorPdrCount - 1, terminus.numericSensorPdrs.size());
+    EXPECT_EQ(numericEffecterPdrCount - 1, terminus.numericEffecterPdrs.size());
+    EXPECT_EQ(energyPdrCount - 1,
+              terminus.oemEnergyCountNumericSensorPdrs.size());
+
+    // Records that fail to parse leave every object alone.
+    auto truncated = [](uint8_t type) {
+        std::vector<uint8_t> pdr(sizeof(pldm_pdr_hdr) + 2, 0);
+        auto* hdr = reinterpret_cast<pldm_pdr_hdr*>(pdr.data());
+        hdr->version = 1;
+        hdr->type = type;
+        hdr->length = htole16(2);
+        return pdr;
+    };
+    std::vector<std::vector<uint8_t>> malformed{
+        truncated(PLDM_NUMERIC_SENSOR_PDR), truncated(PLDM_STATE_SENSOR_PDR),
+        truncated(PLDM_NUMERIC_EFFECTER_PDR),
+        truncated(PLDM_STATE_EFFECTER_PDR)};
+    for (auto& pdr : makeMalformedEnergyCountOemPdrs())
+    {
+        malformed.push_back(std::move(pdr));
+    }
+    terminus.removeModifiedPdrObjects(malformed);
+    EXPECT_EQ(2u + 1u, terminus.numericSensors.size());
+    EXPECT_EQ(1u + 1u, terminus.stateSensors.size());
+    EXPECT_EQ(1u + 1u, terminus.numericEffecters.size());
+    EXPECT_EQ(1u + 1u, terminus.stateEffecters.size());
+}
+
+TEST_F(TerminusTest, addNewPdrsCreatesObjectsForEachNewObjectKind)
+{
+    std::string uuid("00000000-0000-0000-0000-000000000552");
+    Terminus terminus(0x59, 1 << PLDM_BASE | 1 << PLDM_PLATFORM, uuid,
+                      terminusManager);
+    terminus.setTerminusName("AddNewKindsTerminus");
+
+    EXPECT_EQ(6u,
+              terminus.addNewPdrs(
+                  {makeNumericSensorPdrBytes(0x640),
+                   makeNamedAuxNamePdr(0x641, PLDM_EFFECTER_AUXILIARY_NAMES_PDR,
+                                       "NewNumEffecter"),
+                   makeNumericEffecterPdr(0x641, true),
+                   makeNamedAuxNamePdr(0x642, PLDM_EFFECTER_AUXILIARY_NAMES_PDR,
+                                       "NewStateEffecter"),
+                   makeStateEffecterPdr(0x642, PLDM_ENTITY_SYS_BOARD,
+                                        PLDM_STATESET_ID_HEALTHSTATE),
+                   makeNvidiaEnergyCountOemPdr(0x643)}));
+    EXPECT_EQ(2u, terminus.numericSensors.size());
+    EXPECT_EQ(1u, terminus.numericEffecters.size());
+    EXPECT_EQ(1u, terminus.stateEffecters.size());
+}
+
 TEST_F(TerminusTest, clearParsedPdrCachesEmptiesTypedCaches)
 {
     std::string uuid("00000000-0000-0000-0000-000000000560");
@@ -8903,3 +9019,168 @@ TEST_F(TerminusTest, fullPdrRebuildRedefinesAContainer)
 //     // raw = 18, converted value= 18*1.5 + 1 = 28
 //     EXPECT_EQ(28, numericSensor->valueIntf->value());
 // }
+
+#ifdef ENABLE_NST
+namespace
+{
+
+std::vector<uint8_t> makeCpuEffecterPdr(uint16_t effecterId, uint8_t baseUnit)
+{
+    pldm_numeric_effecter_value_pdr pdr{};
+    pdr.hdr.record_handle = effecterId;
+    pdr.hdr.version = 1;
+    pdr.hdr.type = PLDM_NUMERIC_EFFECTER_PDR;
+    pdr.terminus_handle = 1;
+    pdr.effecter_id = effecterId;
+    pdr.entity_type = PLDM_ENTITY_PROC;
+    pdr.entity_instance = 1;
+    pdr.container_id = 1;
+    pdr.effecter_init = PLDM_NO_INIT;
+    pdr.effecter_auxiliary_names = true;
+    pdr.base_unit = baseUnit;
+    pdr.is_linear = true;
+    pdr.effecter_data_size = PLDM_EFFECTER_DATA_SIZE_UINT16;
+    pdr.resolution = 1.0f;
+    pdr.range_field_format = PLDM_RANGE_FIELD_FORMAT_UINT16;
+    pdr.range_field_support.byte = 0x1F;
+    pdr.max_settable.value_u16 = 600;
+    pdr.min_settable.value_u16 = 50;
+    pdr.nominal_value.value_u16 = 500;
+    pdr.normal_max.value_u16 = 600;
+    pdr.normal_min.value_u16 = 50;
+    pdr.rated_max.value_u16 = 600;
+    pdr.rated_min.value_u16 = 50;
+    return serializeNumericEffecterPdr(pdr);
+}
+
+std::shared_ptr<pldm_numeric_sensor_value_pdr> makeWattSensorPdr(
+    uint16_t sensorId, uint16_t entityType)
+{
+    auto pdr = std::make_shared<pldm_numeric_sensor_value_pdr>();
+    pdr->sensor_id = sensorId;
+    pdr->entity_type = entityType;
+    pdr->entity_instance_num = 1;
+    pdr->container_id = 1;
+    pdr->base_unit = PLDM_SENSOR_UNIT_WATTS;
+    pdr->sensor_data_size = PLDM_SENSOR_DATA_SIZE_UINT8;
+    pdr->resolution = 1.0f;
+    pdr->update_interval = 1.0f;
+    pdr->max_readable.value_u8 = 200;
+    pdr->range_field_format = PLDM_RANGE_FIELD_FORMAT_UINT8;
+    return pdr;
+}
+
+void setSensorAuxName(Terminus& terminus, uint16_t id, const std::string& name)
+{
+    using pldm::platform_mc::AuxiliaryNames;
+    using pldm::platform_mc::SensorAuxiliaryNames;
+    terminus.sensorAuxiliaryNamesTbl.emplace_back(
+        std::make_shared<SensorAuxiliaryNames>(id, 1,
+                                               AuxiliaryNames{{{"en", name}}}));
+}
+
+} // namespace
+
+TEST_F(TerminusTest, NstFactsAreSetOnEverySensorTheTerminusCreates)
+{
+    std::string uuid("00000000-0000-0000-0000-0000000000C1");
+    Terminus terminus(0x61, 1 << PLDM_BASE | 1 << PLDM_PLATFORM, uuid,
+                      terminusManager);
+    terminus.setTerminusName("ProcessorModule_0");
+    terminus.setCpuIndex(0);
+    terminus.setCpuPosition(1);
+
+    // The plain aux name, the old-firmware form that already carries the
+    // entity tag, and a sensor without any aux name.
+    setSensorAuxName(terminus, 0x411, "Power_0");
+    setSensorAuxName(terminus, 0x412, "CPU_0_TempAvg_0");
+    terminus.addNumericSensor(makeWattSensorPdr(0x411, PLDM_ENTITY_PROC));
+    terminus.addNumericSensor(makeWattSensorPdr(0x412, PLDM_ENTITY_PROC));
+    terminus.addNumericSensor(makeWattSensorPdr(0x413, PLDM_ENTITY_PROC));
+    ASSERT_EQ(3u, terminus.numericSensors.size());
+
+    const auto& power = terminus.numericSensors[0];
+    EXPECT_EQ(power->getSensorName(), "ProcessorModule_0_CPU_0_Power_0");
+    EXPECT_EQ(power->nstDefinition, &tal::nst::cpu::power);
+    EXPECT_EQ(power->nstIdentity, "CPU_1");
+
+    const auto& temp = terminus.numericSensors[1];
+    EXPECT_EQ(temp->getSensorName(), "ProcessorModule_0_CPU_0_TempAvg_0");
+    EXPECT_EQ(temp->nstDefinition, &tal::nst::cpu::die_temperature_avg);
+
+    // No aux name: the default name is no catalog row, and no identity is
+    // kept for it.
+    const auto& unnamed = terminus.numericSensors[2];
+    EXPECT_EQ(unnamed->nstDefinition, nullptr);
+    EXPECT_TRUE(unnamed->nstIdentity.empty());
+
+    // The vendor energy-count sensor takes the same path.
+    setSensorAuxName(terminus, 0x414, "CpuPower_0");
+    auto energy =
+        std::make_shared<pldm_oem_energycount_numeric_sensor_value_pdr>();
+    energy->sensor_id = 0x414;
+    energy->entity_type = PLDM_ENTITY_POWER_SUPPLY;
+    energy->entity_instance_num = 1;
+    energy->container_id = 1;
+    energy->base_unit = PLDM_SENSOR_UNIT_WATTS;
+    energy->sensor_data_size = PLDM_SENSOR_DATA_SIZE_UINT16;
+    energy->max_readable.value_u16 = 1000;
+    terminus.addOEMEnergyCountNumericSensor(energy);
+    auto plainEnergy =
+        std::make_shared<pldm_oem_energycount_numeric_sensor_value_pdr>(
+            *energy);
+    plainEnergy->sensor_id = 0x415;
+    terminus.addOEMEnergyCountNumericSensor(plainEnergy);
+    ASSERT_EQ(5u, terminus.numericSensors.size());
+    EXPECT_EQ(terminus.numericSensors[3]->nstDefinition,
+              &tal::nst::cpu::cpu_rail_power);
+    EXPECT_EQ(terminus.numericSensors[3]->nstIdentity, "CPU_1");
+    EXPECT_EQ(terminus.numericSensors[4]->nstDefinition, nullptr);
+}
+
+TEST_F(TerminusTest, OnlyTheCpuVolatileTdpCapEffecterIsOfferedAsAKnob)
+{
+    std::string uuid("00000000-0000-0000-0000-0000000000C2");
+    Terminus terminus(0x62, 1 << PLDM_BASE | 1 << PLDM_PLATFORM, uuid,
+                      terminusManager);
+    terminus.setTerminusName("ProcessorModule_0");
+    terminus.setCpuIndex(0);
+    terminus.setCpuPosition(0);
+
+    // The knob; the same with the entity tag in the aux name (old
+    // firmware); a watt effecter of another name; a knob name on an
+    // effecter that has no watt interface.
+    terminus.pdrs.emplace_back(makeNamedAuxNamePdr(
+        0x921, PLDM_EFFECTER_AUXILIARY_NAMES_PDR, "TDPPowerVolatile_0"));
+    terminus.pdrs.emplace_back(
+        makeCpuEffecterPdr(0x921, PLDM_SENSOR_UNIT_WATTS));
+    terminus.pdrs.emplace_back(makeNamedAuxNamePdr(
+        0x922, PLDM_EFFECTER_AUXILIARY_NAMES_PDR, "CPU_0_TDPPowerVolatile_1"));
+    terminus.pdrs.emplace_back(
+        makeCpuEffecterPdr(0x922, PLDM_SENSOR_UNIT_WATTS));
+    terminus.pdrs.emplace_back(makeNamedAuxNamePdr(
+        0x923, PLDM_EFFECTER_AUXILIARY_NAMES_PDR, "TDPPowerNonvolatile_0"));
+    terminus.pdrs.emplace_back(
+        makeCpuEffecterPdr(0x923, PLDM_SENSOR_UNIT_WATTS));
+    terminus.pdrs.emplace_back(makeNamedAuxNamePdr(
+        0x924, PLDM_EFFECTER_AUXILIARY_NAMES_PDR, "TDPPowerVolatile_2"));
+    terminus.pdrs.emplace_back(
+        makeCpuEffecterPdr(0x924, PLDM_SENSOR_UNIT_NONE));
+    ASSERT_TRUE(terminus.parsePDRs());
+    ASSERT_EQ(4u, terminus.numericEffecters.size());
+
+    EXPECT_NE(terminus.numericEffecters[0]->path.find(
+                  "ProcessorModule_0_CPU_0_TDPPowerVolatile_0"),
+              std::string::npos);
+    EXPECT_NE(terminus.numericEffecters[1]->path.find(
+                  "ProcessorModule_0_CPU_0_TDPPowerVolatile_1"),
+              std::string::npos);
+    for (size_t i = 0; i < 4; ++i)
+    {
+        const bool watt =
+            dynamic_cast<NumericEffecterWattInft*>(
+                terminus.numericEffecters[i]->unitIntf.get()) != nullptr;
+        EXPECT_EQ(watt, i != 3) << i;
+    }
+}
+#endif

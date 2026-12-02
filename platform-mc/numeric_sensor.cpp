@@ -639,17 +639,19 @@ NumericSensor::NumericSensor(
 }
 #endif
 
-NumericSensor::~NumericSensor()
-{
 #ifdef ENABLE_NST
+void NumericSensor::withdrawNst()
+{
     // NST producer contract v3: a record queued this cycle may
     // still view nstIdentity, so the batch goes to nvidia-tal before the
     // buffer does; then the registration is withdrawn. Without this a
     // sensor whose PDR went away for good would stay in the NST manifest
     // until restart. A sensor without a row carried no identity view and
     // was never registered: nothing to flush or withdraw (a PDR rebuild
-    // destroys hundreds of them). A destructor must not throw: a failed
-    // flush is logged and the sensor goes away without it.
+    // destroys hundreds of them). Runs from the destructor, so it must not
+    // throw: a failed flush is logged and the withdrawal goes on without
+    // it. Once the value interface is removed the pointer is null and a
+    // second call withdraws nothing.
     if (nstDefinition != nullptr)
     {
         try
@@ -668,6 +670,13 @@ NumericSensor::~NumericSensor()
                 path, telemetryInterface(), "Value");
         }
     }
+}
+#endif
+
+NumericSensor::~NumericSensor()
+{
+#ifdef ENABLE_NST
+    withdrawNst();
 #endif
     // D-Bus interface cleanup in reverse order of creation
     // Ensures proper unregistration of D-Bus objects
@@ -1098,11 +1107,18 @@ void NumericSensor::removeValueIntf()
 {
     if (hasValueIntf)
     {
+#ifdef ENABLE_NST
+        // The interface name is read from the pointer, so withdraw first.
+        withdrawNst();
+#endif
         skipPolling = true;
         valueIntf = nullptr;
     }
     else if (useMetricInterface)
     {
+#ifdef ENABLE_NST
+        withdrawNst();
+#endif
         skipPolling = true;
         metricIntf = nullptr;
     }

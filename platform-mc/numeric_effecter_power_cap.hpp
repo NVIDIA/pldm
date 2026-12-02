@@ -133,19 +133,11 @@ class NumericEffecterWattInft : public NumericEffecterBaseUnit, PowerCapInft
         exec::start_detached(stdexec::on(
             stdexec::inline_scheduler{},
             effecter.setNumericEffecterValue(effecter.baseToRaw(newValue)) |
-                stdexec::then([done](int rc) {
-                    try
-                    {
-                        done(rc);
-                    }
-                    catch (const std::exception& e)
-                    {
-                        lg2::error("PowerCap write completion threw: {ERR}",
-                                   "ERR", e.what());
-                    }
+                stdexec::then([done](int rc) { callDone(done, rc); }) |
+                stdexec::upon_error([done](auto&&) {
+                    callDone(done, PLDM_ERROR);
                 }) |
-                stdexec::upon_error([done](auto&&) { done(PLDM_ERROR); }) |
-                stdexec::upon_stopped([done] { done(PLDM_ERROR); })));
+                stdexec::upon_stopped([done] { callDone(done, PLDM_ERROR); })));
         // NOLINTEND(clang-analyzer-cplusplus.NewDeleteLeaks)
     }
 
@@ -170,6 +162,21 @@ class NumericEffecterWattInft : public NumericEffecterBaseUnit, PowerCapInft
     }
 
   private:
+    /** Report the outcome; an exception thrown by done is logged, not
+     *  propagated, on every path. */
+    static void callDone(const std::function<void(int)>& done, int rc)
+    {
+        try
+        {
+            done(rc);
+        }
+        catch (const std::exception& e)
+        {
+            lg2::error("PowerCap write completion threw: {ERR}", "ERR",
+                       e.what());
+        }
+    }
+
     /** The PDR settable range, the one check every write goes through. */
     void checkSettable(uint32_t value) const
     {

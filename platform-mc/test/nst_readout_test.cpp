@@ -182,3 +182,68 @@ TEST_F(NstReadoutTest, DeviceWithoutUrnIsSkipped)
     EXPECT_EQ(0u, publisher.size());
     EXPECT_EQ(0u, publisher.skippedIdentities()) << "the identity is known";
 }
+
+TEST_F(NstReadoutTest, EveryReadoutPropertyIsNamedWhenItChanges)
+{
+    ASSERT_EQ(ReadoutChange::Kind::Created,
+              publisher.apply(cpuReadout(), false).kind);
+
+    // The URN text differs but maps to the same object path, so the object
+    // is updated in place and all five properties move in one signal.
+    auto readout = cpuReadout();
+    readout.schemaId = 0x1649;
+    readout.deviceUuidv8 = "00001648.0000.8000.8000.0123456789ab";
+    readout.deviceId = "FFFFFFFF";
+    readout.sensorIds = {7};
+    readout.knobs = {{"CPUPower", 0u}, {"GPUPower", 1u}};
+    const auto change = publisher.apply(readout, false);
+    EXPECT_EQ(ReadoutChange::Kind::Updated, change.kind);
+    EXPECT_EQ((std::vector<std::string>{"DeviceId", "DeviceUUIDv8", "Knobs",
+                                        "SchemaId", "SensorIds"}),
+              change.changed);
+
+    const auto* entry = publisher.find(kIdentity);
+    ASSERT_NE(nullptr, entry);
+    EXPECT_EQ(kPath, entry->path);
+    EXPECT_EQ(0x1649u, entry->object->schemaId());
+    EXPECT_EQ(readout.deviceUuidv8, entry->object->deviceUUIDv8());
+    EXPECT_EQ("FFFFFFFF", entry->object->deviceId());
+    EXPECT_EQ((std::vector<int32_t>{7}), entry->object->sensorIds());
+    const std::vector<std::tuple<std::string, uint32_t>> knobs{
+        {"CPUPower", 0u}, {"GPUPower", 1u}};
+    EXPECT_EQ(knobs, entry->object->knobs());
+}
+
+TEST_F(NstReadoutTest, ChangedUrnRepublishesTheObjectAtTheNewPath)
+{
+    ASSERT_EQ(ReadoutChange::Kind::Created,
+              publisher.apply(cpuReadout(), false).kind);
+
+    auto readout = cpuReadout();
+    readout.deviceUuidv8 = "00001648-0000-8000-8000-0123456789cd";
+    const auto change = publisher.apply(readout, false);
+    EXPECT_EQ(ReadoutChange::Kind::Created, change.kind);
+    ASSERT_EQ(1u, publisher.size());
+    const auto* entry = publisher.find(kIdentity);
+    ASSERT_NE(nullptr, entry);
+    EXPECT_EQ(readoutObjectPath(readout.deviceUuidv8), entry->path);
+    EXPECT_NE(kPath, entry->path);
+}
+
+TEST(NstReadoutNoResolver, WithoutAResolverNoIdentityIsPublished)
+{
+    auto bus = sdbusplus::bus::new_default();
+    ReadoutPublisher publisher(bus, nullptr);
+    EXPECT_EQ(ReadoutChange::Kind::Skipped,
+              publisher.apply(cpuReadout(), false).kind);
+    EXPECT_EQ(0u, publisher.size());
+    EXPECT_EQ(1u, publisher.skippedIdentities());
+}
+
+TEST_F(NstReadoutTest, SubscribingWithoutAModuleIsHarmless)
+{
+    // No NST module exists in the unit test process: the library keeps no
+    // subscription and calls nothing back.
+    EXPECT_NO_THROW(publisher.subscribe());
+    EXPECT_EQ(0u, publisher.size());
+}

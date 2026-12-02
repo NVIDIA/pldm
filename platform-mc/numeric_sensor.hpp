@@ -412,6 +412,13 @@ class NumericSensor
 
     void removeValueIntf();
 
+#ifdef ENABLE_NST
+    /** @brief Flush the queued batch and withdraw this sensor's NST
+     *         registration from nvidia-tal; no-op for a sensor that is not
+     *         streamed or whose value interface is already gone. */
+    void withdrawNst();
+#endif
+
     void setRefreshed(bool r)
     {
         refreshed = r;
