@@ -332,6 +332,12 @@ class UpdateManager : public UpdateManagerBase
         requestedApplyTime = applyTime;
     }
 
+    /** @brief The RequestedApplyTime of the current update session */
+    auto getRequestedApplyTime() const
+    {
+        return requestedApplyTime;
+    }
+
     /** @brief Check if RequestedApplyTime is set to Immediate
      *
      *  @return true if apply time is Immediate, false otherwise
@@ -596,12 +602,6 @@ class UpdateManager : public UpdateManagerBase
     pldm::requester::Handler<pldm::requester::Request>& handler;
     InstanceIdDb& instanceIdDb;
 
-    /** @brief Callback to be called by other device manager to signal that all
-     *        other devices are ready for the activation object to be created
-     */
-    void updateOtherDeviceComponents(
-        std::unordered_map<std::string, bool>& otherDeviceMap);
-
     /** @brief Callback to indicate that an other device has completed updating
      */
     void updateOtherDeviceCompletion(std::string uuid, bool status,
@@ -846,7 +846,9 @@ class UpdateManager : public UpdateManagerBase
 
     /** @brief Requested apply time for the current update session */
     sdbusplus::xyz::openbmc_project::Software::server::ApplyTime::
-        RequestedApplyTimes requestedApplyTime;
+        RequestedApplyTimes requestedApplyTime =
+            sdbusplus::xyz::openbmc_project::Software::server::ApplyTime::
+                RequestedApplyTimes::Immediate;
 
     const DescriptorMap& descriptorMap;
     const ComponentInfoMap& componentInfoMap;
@@ -995,7 +997,6 @@ class UpdateManager : public UpdateManagerBase
                        std::pair<mctp_eid_t, DownstreamDeviceIndex>>
         requestedDownstreamTargets;
 
-    std::unordered_map<std::string, bool> otherDeviceComponents;
     std::unordered_map<std::string, bool> otherDeviceCompleted;
     FirmwareDeviceIDRecords fwDeviceIDRecords;
 

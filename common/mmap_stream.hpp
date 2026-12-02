@@ -106,6 +106,11 @@ class MmapFile
     {
         return mappedSize;
     }
+
+    int fd() const
+    {
+        return ownedFd;
+    }
 };
 
 } // namespace pldm

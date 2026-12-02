@@ -1111,10 +1111,8 @@ TEST_F(DebugTokenInternalTest,
     updateManager.otherDeviceUpdateManager =
         std::make_unique<OtherDeviceUpdateManager>(busMock, &updateManager,
                                                    targets, dbusHandler);
-    updateManager.otherDeviceUpdateManager->uuidMappings["UUID_ACTIVATING"] = {
-        "1.0", "CompActivating"};
-    updateManager.otherDeviceUpdateManager
-        ->isImageFileProcessed["UUID_ACTIVATING"] = true;
+    updateManager.otherDeviceUpdateManager->uuidMappings.try_emplace(
+        "UUID_ACTIVATING");
 
     updateManager.objPath =
         "/xyz/openbmc_project/software/debug_token_nonpldm_activating";

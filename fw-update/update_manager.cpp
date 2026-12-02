@@ -1429,8 +1429,7 @@ exec::task<void> UpdateManager::processPackageData(
     // get non-pldm components, add to total component count
     size_t otherDevicesImageCount =
         co_await otherDeviceUpdateManager->extractOtherDevicePkgs(
-            parser->getFwDeviceIDRecords(), parser->getComponentImageInfos(),
-            packageData, packageSize);
+            parser->getFwDeviceIDRecords(), parser->getComponentImageInfos());
     totalNumComponentUpdates += otherDevicesImageCount;
 
     // Log if no matching devices found (but don't set activation state -
@@ -1462,14 +1461,9 @@ exec::task<void> UpdateManager::processPackageData(
         createNextDeviceUpdater(eid, false);
     }
 
-    // delay activation object creation if there are non-pldm updates
-    if (otherDevicesImageCount == 0)
+    if (activation)
     {
-        if (activation)
-        {
-            activation->activation(
-                software::Activation::Activations::Activating);
-        }
+        activation->activation(software::Activation::Activations::Activating);
     }
 }
 
@@ -2752,7 +2746,7 @@ software::Activation::Activations UpdateManager::startNonPLDMUpdate()
         clearFirmwareUpdatePackage();
         return software::Activation::Activations::Failed;
     }
-    otherDeviceUpdateManager->activate();
+    otherDeviceUpdateManager->activate(updater->getImageFd());
     return software::Activation::Activations::Activating;
 }
 
@@ -2774,7 +2768,6 @@ void UpdateManager::clearActivationInfo()
     totalNumComponentUpdates = 0;
     compUpdateCompletedCount = 0;
     otherDeviceUpdateManager.reset();
-    otherDeviceComponents.clear();
     otherDeviceCompleted.clear();
     listCompNames.clear();
     preUpdateValidation = false;
@@ -2790,8 +2783,11 @@ void UpdateManager::updatePackageCompletion()
     namespace software = sdbusplus::xyz::openbmc_project::Software::server;
     auto pldmState = checkUpdateCompletionMap(deviceUpdaterMap.size(),
                                               deviceUpdateCompletionMap);
-    auto otherState = checkUpdateCompletionMap(otherDeviceComponents.size(),
-                                               otherDeviceCompleted);
+    auto otherState = checkUpdateCompletionMap(
+        otherDeviceUpdateManager
+            ? otherDeviceUpdateManager->getNumberOfProcessedImages()
+            : 0,
+        otherDeviceCompleted);
 
     if ((pldmState != software::Activation::Activations::Activating) &&
         (otherState != software::Activation::Activations::Activating))
@@ -2849,33 +2845,6 @@ void UpdateManager::markComponentUpdateCompleted()
         {
             progressTimer->stop();
             progressTimer.reset();
-        }
-    }
-}
-
-void UpdateManager::updateOtherDeviceComponents(
-    std::unordered_map<std::string, bool>& otherDeviceMap)
-{
-    /* run through the map, if any failed we need to trigger a failure,
-       otherwise create the activation object */
-    for (const auto& [uuid, success] : otherDeviceMap)
-    {
-        if (!success)
-        {
-            error("Other device manager failed to get {UUID} ready", "UUID",
-                  uuid);
-            /* report the error, but continue on */
-        }
-    }
-    /* as long as there is an other device, create the activation object
-       otherwise it will have already been done */
-    if (otherDeviceMap.size() > 0)
-    {
-        otherDeviceComponents = otherDeviceMap;
-        if (activation)
-        {
-            activation->activation(
-                software::Activation::Activations::Activating);
         }
     }
 }

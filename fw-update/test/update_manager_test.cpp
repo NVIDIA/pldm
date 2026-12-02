@@ -742,44 +742,6 @@ TEST_F(UpdateManagerTest, onResponseSendCompleteDelegatesToTrackedDeviceUpdater)
     });
 }
 
-TEST_F(UpdateManagerTest, updateOtherDeviceComponents)
-{
-    UpdateManager updateManager(event, reqHandler, instanceIdDb, descriptorMap,
-                                componentInfoMap, componentNameMap, true,
-                                nullptr);
-
-    std::unordered_map<std::string, bool> otherDeviceMap = {
-        {"device1", true}, {"device2", false}, {"device3", true}};
-
-    processPackageStream(updateManager, "./test_pkg");
-    EXPECT_NO_THROW({
-        updateManager.updateOtherDeviceComponents(otherDeviceMap);
-    });
-}
-
-TEST_F(UpdateManagerTest,
-       updateOtherDeviceComponentsWithActivationObjectPrepared)
-{
-    UpdateManager updateManager(event, reqHandler, instanceIdDb, descriptorMap,
-                                componentInfoMap, componentNameMap, true,
-                                nullptr);
-    updateManager.objPath =
-        "/xyz/openbmc_project/software/other_device_components_with_activation";
-    auto activation = std::make_unique<RecordingActivation>(
-        busMock, updateManager.objPath, &updateManager);
-    auto* activationRaw = activation.get();
-    updateManager.activation = std::move(activation);
-
-    std::unordered_map<std::string, bool> otherDeviceMap{{"UUID_A", true}};
-
-    EXPECT_NO_THROW({
-        updateManager.updateOtherDeviceComponents(otherDeviceMap);
-    });
-    EXPECT_EQ(updateManager.otherDeviceComponents.size(), 1U);
-    EXPECT_EQ(activationRaw->lastValue,
-              software::Activation::Activations::Activating);
-}
-
 TEST_F(UpdateManagerTest, resetActivationBlocksTransition)
 {
     UpdateManager updateManager(event, reqHandler, instanceIdDb, descriptorMap,
@@ -1957,7 +1919,6 @@ TEST_F(UpdateManagerTest, updateOtherDeviceCompletionStoresResult)
                                 componentInfoMap, componentNameMap, true,
                                 nullptr);
     updateManager.deviceUpdaterMap.emplace(0x01, nullptr);
-    updateManager.otherDeviceComponents = {{"UUID_1", true}};
     updateManager.totalNumComponentUpdates = 2;
     updateManager.compUpdateCompletedCount = 0;
 
@@ -2029,7 +1990,7 @@ TEST_F(UpdateManagerTest, updatePackageCompletionSetsActiveOnAllSuccess)
         std::make_unique<ActivationProgress>(busMock, updateManager.objPath);
     updateManager.deviceUpdaterMap.emplace(0x1, nullptr);
     updateManager.deviceUpdateCompletionMap.emplace(0x1, true);
-    updateManager.otherDeviceComponents.emplace("UUID_A", true);
+    updateManager.otherDeviceUpdateManager->uuidMappings.try_emplace("UUID_A");
     updateManager.otherDeviceCompleted.emplace("UUID_A", true);
     updateManager.listCompNames = "CompA";
     updateManager.activationBlocksTransition = nullptr;
@@ -2054,7 +2015,7 @@ TEST_F(UpdateManagerTest, updatePackageCompletionSetsFailedWhenAnyFailure)
         software::Activation::Activations::Ready, &updateManager);
     updateManager.deviceUpdaterMap.emplace(0x1, nullptr);
     updateManager.deviceUpdateCompletionMap.emplace(0x1, true);
-    updateManager.otherDeviceComponents.emplace("UUID_B", true);
+    updateManager.otherDeviceUpdateManager->uuidMappings.try_emplace("UUID_B");
     updateManager.otherDeviceCompleted.emplace("UUID_B", false);
     updateManager.listCompNames = "CompB";
     updateManager.activationBlocksTransition = nullptr;
@@ -2103,7 +2064,7 @@ TEST_F(
     updateManager.deviceUpdaterMap.emplace(0x1, nullptr);
     updateManager.deviceUpdaterMap.emplace(0x2, nullptr);
     updateManager.deviceUpdateCompletionMap.emplace(0x1, true);
-    updateManager.otherDeviceComponents.emplace("UUID_A", true);
+    updateManager.otherDeviceUpdateManager->uuidMappings.try_emplace("UUID_A");
     updateManager.otherDeviceCompleted.emplace("UUID_A", true);
     updateManager.listCompNames = "CompA";
 
@@ -2129,8 +2090,8 @@ TEST_F(
         software::Activation::Activations::Ready, &updateManager);
     updateManager.deviceUpdaterMap.emplace(0x1, nullptr);
     updateManager.deviceUpdateCompletionMap.emplace(0x1, true);
-    updateManager.otherDeviceComponents.emplace("UUID_B", true);
-    updateManager.otherDeviceComponents.emplace("UUID_C", true);
+    updateManager.otherDeviceUpdateManager->uuidMappings.try_emplace("UUID_B");
+    updateManager.otherDeviceUpdateManager->uuidMappings.try_emplace("UUID_C");
     updateManager.otherDeviceCompleted.emplace("UUID_B", true);
     updateManager.listCompNames = "CompB";
 
@@ -2645,13 +2606,9 @@ TEST_F(UpdateManagerTest,
     auto tracked = std::make_unique<OtherDeviceUpdateActivation>();
     tracked->uuid = uuid;
     tracked->activationState = Server::Activation::Activations::Ready;
-    tracked->requestedActivation =
-        Server::Activation::RequestedActivations::None;
     updateManager.otherDeviceUpdateManager->otherDevices[path] =
         std::move(tracked);
-    updateManager.otherDeviceUpdateManager->uuidMappings[uuid] = {
-        "1.0", "CompFail"};
-    updateManager.otherDeviceUpdateManager->isImageFileProcessed[uuid] = false;
+    updateManager.otherDeviceUpdateManager->uuidMappings.try_emplace(uuid);
 
     auto state = updateManager.startNonPLDMUpdate();
     EXPECT_EQ(state, Server::Activation::Activations::Activating);
@@ -3229,7 +3186,6 @@ TEST_F(UpdateManagerTest, updateOtherDeviceCompletionAppendsMultipleNames)
                                 componentInfoMap, componentNameMap, true,
                                 nullptr);
     updateManager.deviceUpdaterMap.emplace(0x1, nullptr);
-    updateManager.otherDeviceComponents = {{"UUID_1", true}, {"UUID_2", true}};
     updateManager.totalNumComponentUpdates = 3;
     updateManager.compUpdateCompletedCount = 0;
 
@@ -3527,11 +3483,6 @@ TEST_F(UpdateManagerTest,
     EXPECT_CALL(dbusHandler,
                 getSubTreePaths(testing::_, testing::_, testing::_))
         .WillRepeatedly(testing::Return(std::vector<std::string>{}));
-    // TODO(async-writes): the RequestedActivation property write triggered
-    // by startNonPLDMUpdate -> OtherDeviceUpdateManager::activate() now
-    // goes through setDBusPropertyAsync (free function) and is not
-    // observable through MockdBusHandler::setDbusProperty. The assertion
-    // on `state == Activating` below still validates the public contract.
 
     UpdateManager updateManager(event, reqHandler, instanceIdDb, descriptorMap,
                                 componentInfoMap, componentNameMap, true,
@@ -3546,16 +3497,12 @@ TEST_F(UpdateManagerTest,
     auto tracked = std::make_unique<OtherDeviceUpdateActivation>();
     tracked->uuid = "UUID_NON_PLDM_ACTIVATING";
     tracked->activationState = Server::Activation::Activations::Ready;
-    tracked->requestedActivation =
-        Server::Activation::RequestedActivations::None;
     updateManager.otherDeviceUpdateManager->otherDevices["/xyz/openbmc_project/"
                                                          "software/other/"
                                                          "tracked"] =
         std::move(tracked);
-    updateManager.otherDeviceUpdateManager
-        ->uuidMappings["UUID_NON_PLDM_ACTIVATING"] = {"9.9", "OtherComp"};
-    updateManager.otherDeviceUpdateManager
-        ->isImageFileProcessed["UUID_NON_PLDM_ACTIVATING"] = false;
+    updateManager.otherDeviceUpdateManager->uuidMappings.try_emplace(
+        "UUID_NON_PLDM_ACTIVATING");
 
     auto state = updateManager.startNonPLDMUpdate();
 
@@ -3580,10 +3527,6 @@ TEST_F(UpdateManagerTest, updateOtherDeviceCompletionIgnoresDuplicateUuid)
     updateManager.activation = std::make_unique<Activation>(
         busMock, updateManager.objPath,
         software::Activation::Activations::Ready, &updateManager);
-    updateManager.otherDeviceComponents = {
-        {"UUID_1", true},
-        {"UUID_2", true},
-    };
     updateManager.totalNumComponentUpdates = 3;
     updateManager.compUpdateCompletedCount = 0;
 
@@ -3688,35 +3631,6 @@ TEST_F(UpdateManagerTest, handleInvalidPackageHeaderErrorWithNullUpdater)
     ASSERT_NE(updateManager.activation, nullptr);
     EXPECT_EQ(updateManager.activation->activation(),
               software::Activation::Activations::Failed);
-}
-
-TEST_F(UpdateManagerTest, updateOtherDeviceComponentsWithEmptyMapNoop)
-{
-    UpdateManager updateManager(event, reqHandler, instanceIdDb, descriptorMap,
-                                componentInfoMap, componentNameMap, true,
-                                nullptr);
-    std::unordered_map<std::string, bool> otherDeviceMap;
-
-    EXPECT_NO_THROW({
-        updateManager.updateOtherDeviceComponents(otherDeviceMap);
-    });
-    EXPECT_TRUE(updateManager.otherDeviceComponents.empty());
-}
-
-TEST_F(UpdateManagerTest,
-       updateOtherDeviceComponentsNonEmptyWithoutActivationObject)
-{
-    UpdateManager updateManager(event, reqHandler, instanceIdDb, descriptorMap,
-                                componentInfoMap, componentNameMap, true,
-                                nullptr);
-    std::unordered_map<std::string, bool> otherDeviceMap{{"UUID_A", true},
-                                                         {"UUID_B", false}};
-    updateManager.activation.reset();
-
-    EXPECT_NO_THROW({
-        updateManager.updateOtherDeviceComponents(otherDeviceMap);
-    });
-    EXPECT_EQ(updateManager.otherDeviceComponents.size(), 2U);
 }
 
 TEST_F(UpdateManagerTest,
@@ -3853,16 +3767,15 @@ TEST_F(UpdateManagerTest,
     EXPECT_CALL(dbusHandler,
                 getSubTreePaths(testing::_, testing::_, testing::_))
         .WillRepeatedly(testing::Return(std::vector<std::string>{}));
-    // TODO(async-writes): same as
-    // startNonPLDMUpdateReturnsActivatingWhenTrackedOtherDevicesExist —
-    // the RequestedActivation write inside activatePackage's non-PLDM
-    // branch is now dispatched via setDBusPropertyAsync.
 
     UpdateManager updateManager(event, reqHandler, instanceIdDb, descriptorMap,
                                 componentInfoMap, componentNameMap, true,
                                 nullptr);
     updateManager.objPath =
         "/xyz/openbmc_project/software/activate_non_pldm_in_progress";
+    updateManager.parser = std::make_unique<PackageParser>(
+        static_cast<PackageHeaderSize>(1), std::string{"1.0.0"},
+        static_cast<ComponentBitmapBitLength>(8), 1);
 
     std::vector<sdbusplus::object_path> targets;
     updateManager.otherDeviceUpdateManager =
@@ -3872,16 +3785,12 @@ TEST_F(UpdateManagerTest,
     auto tracked = std::make_unique<OtherDeviceUpdateActivation>();
     tracked->uuid = "UUID_NON_PLDM_ACTIVATE";
     tracked->activationState = Server::Activation::Activations::Ready;
-    tracked->requestedActivation =
-        Server::Activation::RequestedActivations::None;
     updateManager.otherDeviceUpdateManager->otherDevices["/xyz/openbmc_project/"
                                                          "software/other/"
                                                          "activate"] =
         std::move(tracked);
-    updateManager.otherDeviceUpdateManager
-        ->uuidMappings["UUID_NON_PLDM_ACTIVATE"] = {"1.0", "CompA"};
-    updateManager.otherDeviceUpdateManager
-        ->isImageFileProcessed["UUID_NON_PLDM_ACTIVATE"] = false;
+    updateManager.otherDeviceUpdateManager->uuidMappings.try_emplace(
+        "UUID_NON_PLDM_ACTIVATE");
 
     auto state = updateManager.activatePackage();
 
@@ -4064,7 +3973,8 @@ TEST_F(UpdateManagerTest, updatePackageCompletionReportsNoMatchingDevices)
     auto& otherManager = *updateManager.otherDeviceUpdateManager;
     otherManager.targets.emplace_back(
         "/xyz/openbmc_project/software/unmatched_target");
-    otherManager.isImageFileProcessed.emplace("UUID_UNMATCHED", true);
+    otherManager.uuidMappings.try_emplace("UUID_UNMATCHED");
+    updateManager.otherDeviceCompleted.emplace("UUID_UNMATCHED", true);
     otherManager.updateStarted = false;
 
     auto& connection =

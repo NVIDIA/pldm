@@ -89,6 +89,11 @@ class Update : public UpdateIntf
         return mmapFile.size();
     }
 
+    int getImageFd() const
+    {
+        return mmapFile.fd();
+    }
+
     ~Update() noexcept override
     {
         clearImageData();

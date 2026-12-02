@@ -178,9 +178,11 @@ class RecordingAsioConnection
     {
         using Traits = CallableTraits<std::decay_t<Callback>>;
         using ArgsTuple = typename Traits::ArgsTuple;
-        std::forward<Callback>(
-            cb)(std::forward<Supplied>(supplied)...,
-                std::tuple_element_t<NumSupplied + ExtraIdx, ArgsTuple>{}...);
+        // Lvalues, so handlers that take a reply message by reference bind
+        std::tuple<std::tuple_element_t<NumSupplied + ExtraIdx, ArgsTuple>...>
+            defaults{};
+        std::forward<Callback>(cb)(std::forward<Supplied>(supplied)...,
+                                   std::get<ExtraIdx>(defaults)...);
     }
 };
 
