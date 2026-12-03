@@ -68,7 +68,18 @@ void SharedMemoryManager::updateAggregateTelemetryOnTAL()
     {
         td.timestamp = now;
     }
-    tal::TelemetryAggregator::updateAggregateTelemetry(telemetryData);
+    // The records view strings owned by their sensors; a failed update must
+    // not leave them queued past those sensors' lifetime, so the batch is
+    // dropped on both paths.
+    try
+    {
+        tal::TelemetryAggregator::updateAggregateTelemetry(telemetryData);
+    }
+    catch (...)
+    {
+        telemetryData.clear();
+        throw;
+    }
     telemetryData.clear();
 }
 
