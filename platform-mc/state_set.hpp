@@ -110,6 +110,12 @@ class StateSet
         return id;
     }
     virtual std::string getStringStateType() const = 0;
+
+    /** @brief Message ID, message argument, severity, event ID and impacted
+     *         component for an event of the current state. A state set that
+     *         logs no event returns an empty message ID:
+     *         StateSensor::handleSensorEvent() then applies the event and
+     *         creates no log entry. */
     virtual std::tuple<std::string, std::string, Level, std::string,
                        std::string>
         getEventData(

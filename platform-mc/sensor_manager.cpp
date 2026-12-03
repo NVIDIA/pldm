@@ -835,6 +835,12 @@ exec::task<int> SensorManager::readStateSensor(
 
     for (size_t i = 0; i < comp_sensor_count; i++)
     {
+        // The operational state first: a state set can then ignore the
+        // present state of a member that is not enabled.
+        if (i < sensor->stateSets.size() && sensor->stateSets[i])
+        {
+            sensor->stateSets[i]->setOpState(stateField[i].sensor_op_state);
+        }
         sensor->updateReading(true, true, i, stateField[i].present_state);
     }
 

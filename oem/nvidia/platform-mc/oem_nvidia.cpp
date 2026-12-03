@@ -24,15 +24,21 @@
 #include "pcoreDump.hpp"
 #include "platform-mc/state_sensor.hpp"
 #include "platform-mc/state_set/ethIBPortLinkState.hpp"
+#include "platform-mc/state_set/presenceState.hpp"
 #include "platform-mc/terminus.hpp"
 #include "staticPowerHint.hpp"
 
 #include <phosphor-logging/lg2.hpp>
 
 #include <algorithm>
+#include <iterator>
 #include <map>
+#include <optional>
+#include <set>
 #include <string>
 #include <string_view>
+#include <utility>
+#include <vector>
 
 using namespace pldm::pdr;
 
@@ -602,6 +608,314 @@ static void warnIfNoRoleHolder(Terminus& terminus, const std::string& role,
     }
 }
 
+namespace
+{
+
+/** @brief Whether @p entity is a network port. */
+bool isNetworkPort(const oem_nvidia::EntityId& entity)
+{
+    return entity.baseType() == PLDM_ENTITY_ETHERNET ||
+           entity.baseType() == PLDM_ENTITY_INFINIBAND;
+}
+
+/** @brief A port channel: the Entity Association PDR of a Communication
+ *         Channel entity that holds exactly one network port. It ties the
+ *         port to what is plugged into it. */
+struct PortChannel
+{
+    /** @brief Container ID of the association */
+    pdr::ContainerID containerId;
+    /** @brief Its network port */
+    oem_nvidia::EntityId port;
+    /** @brief Its other contained entities */
+    std::vector<oem_nvidia::EntityId> others;
+};
+
+/** @brief The port channels of a terminus, ordered by container ID. */
+std::vector<PortChannel> portChannels(const oem_nvidia::EntityTree& tree)
+{
+    std::vector<PortChannel> channels;
+    for (const auto& [containerId, container] : tree)
+    {
+        if (container.entity.baseType() != PLDM_ENTITY_COMM_CHANNEL)
+        {
+            continue;
+        }
+        if (std::ranges::count_if(container.children, isNetworkPort) != 1)
+        {
+            continue;
+        }
+        PortChannel channel{
+            containerId,
+            *std::ranges::find_if(container.children, isNetworkPort),
+            {}};
+        std::ranges::remove_copy_if(container.children,
+                                    std::back_inserter(channel.others),
+                                    isNetworkPort);
+        channels.push_back(std::move(channel));
+    }
+    return channels;
+}
+
+/** @brief The IDs of the containers that @p entity defines. */
+std::set<pdr::ContainerID> containersOf(const oem_nvidia::EntityTree& tree,
+                                        const oem_nvidia::EntityId& entity)
+{
+    std::set<pdr::ContainerID> ids;
+    for (const auto& [containerId, container] : tree)
+    {
+        if (container.entity == entity)
+        {
+            ids.insert(containerId);
+        }
+    }
+    return ids;
+}
+
+/** @brief The port that entity-manager gives the port entity @p port: the
+ *         ID of the link-state sensor on that entity and the path of the
+ *         associated_port association of its port info. Unset when no
+ *         link-state sensor on the entity has such port info. */
+std::optional<std::pair<SensorID, std::string>> portObjectOf(
+    Terminus& terminus, const oem_nvidia::EntityId& port)
+{
+    for (const auto& candidate : terminus.stateSensors)
+    {
+        const auto& [entityInfo, stateSets] = candidate->sensorInfo;
+        if (oem_nvidia::EntityId{entityInfo} != port)
+        {
+            continue;
+        }
+        if (!std::ranges::any_of(stateSets, [](const auto& stateSet) {
+                return std::get<0>(stateSet) == PLDM_STATESET_ID_LINKSTATE;
+            }))
+        {
+            continue;
+        }
+        auto portInfo = terminus.getSensorPortInfo(candidate->sensorId);
+        if (portInfo == nullptr)
+        {
+            continue;
+        }
+        for (const auto& association : std::get<3>(*portInfo))
+        {
+            if (association.forward ==
+                StateSetPresenceState::portAssociationForward)
+            {
+                return std::pair{candidate->sensorId, association.path};
+            }
+        }
+    }
+    return std::nullopt;
+}
+
+/** @brief Whether @p sensor is a plug sensor with a presence object. */
+bool hasPresenceObject(const StateSensor& sensor)
+{
+    return std::ranges::any_of(sensor.stateSets, [](const auto& stateSet) {
+        return dynamic_cast<StateSetPresenceState*>(stateSet.get()) != nullptr;
+    });
+}
+
+/** @brief Whether a presence object of @p sensor carries a port binding. */
+bool hasBoundPresenceObject(const StateSensor& sensor)
+{
+    return std::ranges::any_of(sensor.stateSets, [](const auto& stateSet) {
+        const auto* presence =
+            dynamic_cast<StateSetPresenceState*>(stateSet.get());
+        return presence != nullptr && presence->isBoundToPort();
+    });
+}
+
+/** @brief The entity by which the Entity Association PDRs of @p terminus
+ *         know the plug of @p plugSensor.
+ *
+ *  That is the entity of the plug sensor whenever a record names it. A
+ *  device may number the plug in its sensor PDR differently from its Entity
+ *  Association PDRs, so that no record names the entity of the plug sensor.
+ *  The plug is then the entity of the same type that the records hold in
+ *  the container the sensor names, provided they hold exactly one there and
+ *  no other plug sensor of the terminus is on an entity of that type in
+ *  that container. Otherwise it stays the entity of the plug sensor. */
+oem_nvidia::EntityId plugEntityOf(Terminus& terminus,
+                                  const oem_nvidia::EntityTree& tree,
+                                  const StateSensor& plugSensor)
+{
+    const oem_nvidia::EntityId plug{std::get<0>(plugSensor.sensorInfo)};
+    if (std::ranges::any_of(tree, [&plug](const auto& record) {
+            return record.second.entity == plug ||
+                   record.second.children.contains(plug);
+        }))
+    {
+        return plug;
+    }
+    const auto inPlugContainer = [&plug](const oem_nvidia::EntityId& entity) {
+        return entity.type == plug.type &&
+               entity.containerId == plug.containerId;
+    };
+    const auto* held = tree.children(plug.containerId);
+    if (held == nullptr || std::ranges::count_if(*held, inPlugContainer) != 1)
+    {
+        return plug;
+    }
+    if (std::ranges::any_of(terminus.stateSensors, [&](const auto& other) {
+            return other.get() != &plugSensor && hasPresenceObject(*other) &&
+                   inPlugContainer(
+                       oem_nvidia::EntityId{std::get<0>(other->sensorInfo)});
+        }))
+    {
+        return plug;
+    }
+    const auto named = *std::ranges::find_if(*held, inPlugContainer);
+    lg2::debug(
+        "No Entity Association PDR names instance {INST} of container {CID}, the entity of plug sensor {SID} on TID {TID}; its plug is instance {NAMED}, the only entity of that type in the container",
+        "INST", plug.instance, "CID", plug.containerId, "SID",
+        plugSensor.sensorId, "TID", terminus.getTid(), "NAMED", named.instance);
+    return named;
+}
+
+} // namespace
+
+PlugPortBinding derivePlugPortBinding(Terminus& terminus,
+                                      const StateSensor& plugSensor)
+{
+    PlugPortBinding binding;
+    if (auto portInfo = terminus.getSensorPortInfo(plugSensor.sensorId);
+        portInfo != nullptr)
+    {
+        // An associated_port entry names a port. It is published with the
+        // reverse name of the port binding, whichever one it has, so that
+        // the presence object counts as bound and is not listed among the
+        // associated_port endpoints of the port.
+        for (const auto& association : std::get<3>(*portInfo))
+        {
+            if (association.forward !=
+                StateSetPresenceState::portAssociationForward)
+            {
+                lg2::warning(
+                    "Ignoring the association {FORWARD}/{REVERSE} with {PATH} in the port info of plug sensor {SID} on TID {TID}: it names no port",
+                    "FORWARD", association.forward, "REVERSE",
+                    association.reverse, "PATH", association.path, "SID",
+                    plugSensor.sensorId, "TID", terminus.getTid());
+                continue;
+            }
+            if (std::ranges::none_of(binding.associations,
+                                     [&association](const auto& bound) {
+                                         return bound.path == association.path;
+                                     }))
+            {
+                binding.associations.push_back(
+                    {StateSetPresenceState::portAssociationForward,
+                     StateSetPresenceState::portAssociationReverse,
+                     association.path});
+            }
+        }
+        if (!binding.associations.empty())
+        {
+            binding.configured = true;
+            return binding;
+        }
+    }
+
+    const oem_nvidia::EntityTree& tree =
+        oem_nvidia::InventoryManager::get().entityTree(terminus.getTid());
+    const std::set<pdr::ContainerID> plugContainers =
+        containersOf(tree, plugEntityOf(terminus, tree, plugSensor));
+    for (const PortChannel& channel : portChannels(tree))
+    {
+        if (!std::ranges::any_of(
+                channel.others, [&plugContainers](const auto& entity) {
+                    return plugContainers.contains(entity.containerId);
+                }))
+        {
+            continue;
+        }
+        const auto port = portObjectOf(terminus, channel.port);
+        if (!port)
+        {
+            continue;
+        }
+        binding.associations.push_back(
+            {StateSetPresenceState::portAssociationForward,
+             StateSetPresenceState::portAssociationReverse, port->second});
+        binding.linkStateSensorIds.push_back(port->first);
+        binding.channelIds.push_back(channel.containerId);
+    }
+    return binding;
+}
+
+/** @brief Publish @p associations on the presence objects of @p plugSensor
+ *         in place of the published ones. A plug sensor with a bound
+ *         presence object is read again after
+ *         boundPlugSensorRefreshLimitInUsec.
+ */
+static void applyPlugPortBinding(
+    StateSensor& plugSensor,
+    const std::vector<dbus::PathAssociation>& associations)
+{
+    for (const auto& stateSet : plugSensor.stateSets)
+    {
+        auto* presence = dynamic_cast<StateSetPresenceState*>(stateSet.get());
+        if (presence == nullptr)
+        {
+            continue;
+        }
+        presence->setPortBinding(associations);
+        if (presence->isBoundToPort())
+        {
+            plugSensor.refreshLimitInUsec = boundPlugSensorRefreshLimitInUsec;
+        }
+    }
+}
+
+/** @brief Publish the port bindings of the plug sensors of @p terminus on
+ *         their presence objects.
+ *
+ *  The binding a pass finds replaces the published one; a pass that finds
+ *  none keeps it, as the entity-manager records may not be loaded at that
+ *  moment.
+ *
+ *  The reverse name of the binding differs from associated_port, so the
+ *  shared-memory selection of nvidiaUpdateAssociations() does not pick it
+ *  up.
+ */
+static void updatePlugPortBindings(Terminus& terminus)
+{
+    for (const auto& sensor : terminus.stateSensors)
+    {
+        if (!hasPresenceObject(*sensor))
+        {
+            continue;
+        }
+        const auto binding = derivePlugPortBinding(terminus, *sensor);
+        if (binding.associations.empty())
+        {
+            if (!hasBoundPresenceObject(*sensor))
+            {
+                lg2::debug(
+                    "Plug sensor {SID} on TID {TID} is left unbound: no port found for its presence object",
+                    "SID", sensor->sensorId, "TID", terminus.getTid());
+            }
+            continue;
+        }
+        applyPlugPortBinding(*sensor, binding.associations);
+        if (binding.configured)
+        {
+            lg2::debug(
+                "Applied the port info of plug sensor {SID} on TID {TID} to its presence object",
+                "SID", sensor->sensorId, "TID", terminus.getTid());
+            continue;
+        }
+        for (size_t i = 0; i < binding.channelIds.size(); ++i)
+        {
+            lg2::debug(
+                "Bound the presence object of plug sensor {SID} on TID {TID} to the port of link-state sensor {LSID} through port channel {CID}",
+                "SID", sensor->sensorId, "TID", terminus.getTid(), "LSID",
+                binding.linkStateSensorIds[i], "CID", binding.channelIds[i]);
+        }
+    }
+}
+
 exec::task<int> nvidiaUpdateAssociations(Terminus& terminus)
 {
     for (auto sensor : terminus.stateSensors)
@@ -733,6 +1047,8 @@ exec::task<int> nvidiaUpdateAssociations(Terminus& terminus)
             sensor->updateSensorEventInfo(sensorEventInfo);
         }
     }
+
+    updatePlugPortBindings(terminus);
 
     const std::string cpuPrimaryTempSensor =
         roleName(terminus, pldm::em_device::primaryTemperatureSensor);

@@ -133,6 +133,7 @@ tests = [
     'state_sensor_test',
     'state_set_nvidia_internal_test',
     'state_set_test',
+    'presence_state_test',
     'oem_events_test',
 ]
 

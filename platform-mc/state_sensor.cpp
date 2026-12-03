@@ -176,6 +176,15 @@ void StateSensor::handleSensorEvent(uint8_t sensorOffset, uint8_t eventState,
                 stateSets[sensorOffset]->getEventData(
                     sensorEventInfo ? sensorEventInfo.get() : nullptr);
 
+            if (messageID.empty())
+            {
+                lg2::debug(
+                    "A state sensor event is not logged as the {TYPE} state set has no event message. TID={TD}, SensorId={SID}, SensorOffset={SO}, EventState={ES}.",
+                    "TYPE", sensorName, "TD", tid, "SID", sensorId, "SO",
+                    sensorOffset, "ES", eventState);
+                return;
+            }
+
             if ((previousEventState == 0) && (level > Level::Notice))
             {
                 // Skip to log state transition from unknown if the severity

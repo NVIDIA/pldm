@@ -125,6 +125,16 @@ std::unique_ptr<StateSet> StateSetCreator::createSensor(
         return std::make_unique<StateSetHealthState>(stateSetId, compId, path,
                                                      stateAssociation);
     }
+    else if (stateSetId == PLDM_STATESET_ID_PRESENCE &&
+             StateSetPresenceState::isTransceiverCageEntity(entityType))
+    {
+        // Presence of a transceiver cage entity, keyed on state set and
+        // entity type only. Processor and memory-controller presence is
+        // handled by the OEM branch above; presence on other entity types
+        // creates no object.
+        return std::make_unique<StateSetPresenceState>(stateSetId, compId, path,
+                                                       stateAssociation);
+    }
     else if (stateSetId == PLDM_STATE_SET_EMBEDDED_PROCESSOR_OS_STATES)
     {
         return std::make_unique<StateSetProcessorOsStates>(

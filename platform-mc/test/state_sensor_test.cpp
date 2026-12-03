@@ -2316,6 +2316,30 @@ TEST_F(StateSensorDbusMockTest,
     sensor->handleSensorEvent(0, PLDM_STATESET_HEALTH_STATE_NORMAL, 0);
 }
 
+TEST_F(StateSensorDbusMockTest, handleSensorEventWithoutEventMessageLogsNothing)
+{
+    // A state set that publishes no event message: the event is applied and
+    // no log entry is requested, also for a transition from a known state.
+    auto sensor = makeTrackingStateSensor(54, 0x5400);
+    auto trackedStateSet = std::make_shared<TrackingStateSet>(
+        "Presence",
+        TrackingStateSet::EventTuple{"", "", Level::Informational, "", ""},
+        PLDM_STATESET_ID_PRESENCE);
+    sensor->stateSets = {trackedStateSet};
+    sensor->setInventoryPaths(
+        {"/xyz/openbmc_project/inventory/system/chassis/chassis54/cage0"},
+        false);
+
+    EXPECT_CALL(mock, sd_bus_message_new_method_call(
+                          testing::_, testing::_, testing::_, testing::_,
+                          testing::_, testing::StrEq("Create")))
+        .Times(0);
+
+    sensor->handleSensorEvent(0, PLDM_STATESET_PRESENCE_PRESENT,
+                              PLDM_STATESET_PRESENCE_NOT_PRESENT);
+    EXPECT_EQ(PLDM_STATESET_PRESENCE_PRESENT, trackedStateSet->lastValue);
+}
+
 TEST_F(StateSensorDbusMockTest, createLogEntrySuccessCoverage)
 {
     constexpr auto* logObjPath = "/xyz/openbmc_project/logging";
