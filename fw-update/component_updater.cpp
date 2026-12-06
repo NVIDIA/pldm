@@ -256,6 +256,7 @@ exec::task<int> ComponentUpdater::sendUpdateComponentRequest(size_t offset,
             }
         }
         componentUpdaterState.set(ComponentUpdaterSequence::Invalid);
+        updateManager->updateDeviceCompletion(eid, false);
         pldmRequest = std::make_unique<sdeventplus::source::Defer>(
             updateManager->event,
             std::bind(&ComponentUpdater::updateComponentComplete, this,
@@ -340,6 +341,7 @@ exec::task<int> ComponentUpdater::processUpdateComponentResponse(
             " EID={EID}, CC={CC}, compCompatibilityResp={CCR}, compCompatibilityRespCode= {CCRC}",
             "EID", eid, "CC", completionCode, "CCR", compCompatibilityResp,
             "CCRC", compCompatibilityRespCode);
+        updateManager->updateDeviceCompletion(eid, false);
         componentUpdaterState.set(ComponentUpdaterSequence::Invalid);
         pldmRequest = std::make_unique<sdeventplus::source::Defer>(
             updateManager->event,
@@ -402,10 +404,15 @@ exec::task<int> ComponentUpdater::processUpdateComponentResponse(
         updateManager->createUpdateComponentResponseMessage(
             eid, fwDeviceIDRecord, componentIndex, compCompatibilityRespCode);
         componentUpdaterState.set(ComponentUpdaterSequence::Invalid);
+        const auto updateStatus =
+            compCompatibilityRespCode ==
+                    PLDM_CCRC_COMP_COMPARISON_STAMP_IDENTICAL
+                ? ComponentUpdateStatus::UpdateSkipped
+                : ComponentUpdateStatus::UpdateFailed;
         pldmRequest = std::make_unique<sdeventplus::source::Defer>(
             updateManager->event,
             std::bind(&ComponentUpdater::updateComponentComplete, this,
-                      ComponentUpdateStatus::UpdateSkipped));
+                      updateStatus));
         co_return PLDM_ERROR;
     }
 
@@ -879,6 +886,8 @@ void ComponentUpdater::completeFailedStatusHandler(
     {
         return;
     }
+
+    updateManager->updateDeviceCompletion(eid, false);
 
     if (result.has_value())
     {
@@ -1389,6 +1398,11 @@ void ComponentUpdater::updateComponentComplete(ComponentUpdateStatus status)
         deviceUpdater->isTimeoutCancellationRequested())
     {
         return;
+    }
+
+    if (status == ComponentUpdateStatus::UpdateFailed)
+    {
+        updateManager->updateDeviceCompletion(eid, false);
     }
 
     if (updateCompletionCoHandle.has_value())
