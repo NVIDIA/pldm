@@ -199,6 +199,9 @@ std::optional<dbus::ObjectPath> fetchConfiguredByPath(pldm::eid mctpEid,
 /** @brief Whether an MCTP endpoint's own configured_by target is in the
  *         given excluded-inventory set.
  *
+ *  An entry matches the target's full path or, when it is a bare device
+ *  name, the last segment of the path.
+ *
  *  @param[in] excludedPaths - the effective excluded-inventory set (see
  *             fetchExcludedInventory())
  *  @param[in] mctpEid - MCTP endpoint

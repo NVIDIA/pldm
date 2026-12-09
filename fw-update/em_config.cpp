@@ -24,6 +24,7 @@
 
 #include <algorithm>
 #include <exception>
+#include <filesystem>
 #include <format>
 #include <limits>
 #include <map>
@@ -849,7 +850,17 @@ bool isExcludedInventory(const ExcludedInventoryPaths& excludedPaths,
                          pldm::eid mctpEid, NetworkId networkId)
 {
     auto path = fetchConfiguredByPath(mctpEid, networkId);
-    return path.has_value() && excludedPaths.contains(*path);
+    if (!path.has_value())
+    {
+        return false;
+    }
+    if (excludedPaths.contains(*path))
+    {
+        return true;
+    }
+    // entity-manager policy lists devices by name; match the last segment.
+    const auto name = std::filesystem::path(*path).filename().string();
+    return !name.empty() && excludedPaths.contains(dbus::ObjectPath(name));
 }
 
 } // namespace pldm::fw_update::em_config

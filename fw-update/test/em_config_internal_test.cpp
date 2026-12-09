@@ -773,6 +773,20 @@ TEST_F(EmConfigInternalTest, isExcludedInventoryMatchesConfiguredByTarget)
     EXPECT_FALSE(em_config::isExcludedInventory(notExcluded, 56, 1));
 }
 
+TEST_F(EmConfigInternalTest, isExcludedInventoryMatchesBareDeviceName)
+{
+    EmConfigTestDBusHandler::setProperty(
+        endpointPath, em_config::associationDefinitionsIntf, "Associations",
+        AssociationList{
+            {"configured_by", "configures", "/inv/chassis/BlueField_0/BF4_0"}});
+
+    const ExcludedInventoryPaths byName{"BF4_0"};
+    EXPECT_TRUE(em_config::isExcludedInventory(byName, 56, 1));
+
+    const ExcludedInventoryPaths otherName{"BF4_1", "BlueField_0"};
+    EXPECT_FALSE(em_config::isExcludedInventory(otherName, 56, 1));
+}
+
 TEST_F(EmConfigInternalTest,
        isExcludedInventoryUnresolvedEndpointIsNeverExcluded)
 {
