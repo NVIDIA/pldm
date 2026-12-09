@@ -33,8 +33,13 @@ std::vector<tal::TelemetryData> SharedMemoryManager::telemetryData;
 bool SharedMemoryManager::initTALNamespace()
 {
     telemetryData.reserve(kReserveCapacity);
+#ifdef ENABLE_NST
+    bool ok = tal::TelemetryAggregator::namespaceInit(
+        tal::ProcessType::Producer, "pldmd", tal::Streaming::On);
+#else
     bool ok = tal::TelemetryAggregator::namespaceInit(
         tal::ProcessType::Producer, "pldmd");
+#endif
     if (ok)
     {
         info("Initialized tal from pldmd");
