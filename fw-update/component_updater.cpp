@@ -425,9 +425,13 @@ exec::task<int> ComponentUpdater::processUpdateComponentResponse(
     updateManager->createMessageRegistry(eid, fwDeviceIDRecord, componentIndex,
                                          transferringToComponent);
 
-    // Start timer waiting for first RequestFirmwareData from FD
+    // Start timer waiting for first RequestFirmwareData from FD. The FD may
+    // need up to timeBeforeReqFWData seconds to prepare before it sends it
+    // (DSP0267), so the first deadline includes that interval.
     createRequestFwDataTimer();
-    reqFwDataTimer->start(std::chrono::seconds(updateTimeoutSeconds), false);
+    reqFwDataTimer->start(
+        std::chrono::seconds(updateTimeoutSeconds + timeBeforeReqFWData),
+        false);
 
     co_return PLDM_SUCCESS;
 }
