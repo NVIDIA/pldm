@@ -137,6 +137,7 @@ enum class NvidiaUpdateMessage
     selfContainedActivationTimedOut,
     selfContainedActivationStatusCheckFailed,
     selfContainedActivationFailed,
+    issuActivationMethodChanged,
 
 };
 
@@ -518,6 +519,13 @@ inline std::optional<NvidiaUpdateMessageDefinition>
                 "NvidiaUpdate.1.4.SelfContainedActivationFailed",
                 "Retry the firmware update. If the failure recurs, collect the BMC and target-device logs and contact support.",
                 NvidiaUpdateMessageArgumentType::deviceCode,
+                NvidiaUpdateMessageSeverity::critical};
+        // Not in NvidiaUpdate 1.4.0, which bmcweb has released: new in 1.5.0
+        case NvidiaUpdateMessage::issuActivationMethodChanged:
+            return NvidiaUpdateMessageDefinition{
+                "NvidiaUpdate.1.5.ISSUActivationMethodChanged",
+                "Use a firmware package with an image for this component that is eligible for ISSU, or retry the firmware update with the OnReset apply time.",
+                NvidiaUpdateMessageArgumentType::component,
                 NvidiaUpdateMessageSeverity::critical};
         case NvidiaUpdateMessage::pldmCommandTimedOut:
             return NvidiaUpdateMessageDefinition{

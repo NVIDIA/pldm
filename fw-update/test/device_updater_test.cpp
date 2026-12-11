@@ -992,11 +992,13 @@ TEST_F(
 {
     // When the FD *does* report an explicit activation-method modification
     // (nonzero) that does not include self-contained, that explicit signal
-    // must still veto self-contained activation.
+    // vetoes the self-contained activation a package requests. Under the
+    // Immediate apply time, which asks for ISSU, it does not: the
+    // self-contained request still goes out.
     using ApplyTimes = sdbusplus::xyz::openbmc_project::Software::server::
         ApplyTime::RequestedApplyTimes;
 
-    updateManager.setRequestedApplyTime(ApplyTimes::Immediate);
+    updateManager.setRequestedApplyTime(ApplyTimes::OnReset);
     ComponentInfo selfContainedCompInfo{};
     selfContainedCompInfo[{10, 100}] = std::make_tuple(
         static_cast<uint8_t>(1), std::string("v"),
@@ -1014,7 +1016,17 @@ TEST_F(
     localUpdater.componentActivationModifications.value =
         (1 << PLDM_ACTIVATION_AUTOMATIC);
 
+    EXPECT_TRUE(localUpdater.applyCompleteExcludesSelfContained());
     EXPECT_FALSE(localUpdater.isLiveActivationSupported());
+
+    updateManager.setRequestedApplyTime(ApplyTimes::Immediate);
+    EXPECT_TRUE(localUpdater.isLiveActivationSupported());
+
+    // A modification that keeps the method excludes nothing
+    localUpdater.componentActivationModifications.value =
+        (1 << PLDM_ACTIVATION_AUTOMATIC) |
+        (1 << PLDM_ACTIVATION_SELF_CONTAINED);
+    EXPECT_FALSE(localUpdater.applyCompleteExcludesSelfContained());
 }
 
 TEST_F(
@@ -1087,10 +1099,11 @@ TEST_F(DeviceUpdaterTest,
 TEST_F(DeviceUpdaterTest, mixedApplyResultsKeepExplicitOverrideVeto)
 {
     // A reports 0x01 without self-contained, B reports 0x00: A's override must
-    // still veto self-contained activation.
+    // still veto the self-contained activation the package requests. The
+    // apply time is not Immediate, under which the veto does not apply.
     using ApplyTimes = sdbusplus::xyz::openbmc_project::Software::server::
         ApplyTime::RequestedApplyTimes;
-    updateManager.setRequestedApplyTime(ApplyTimes::Immediate);
+    updateManager.setRequestedApplyTime(ApplyTimes::OnReset);
 
     constexpr uint16_t selfContainedOrAc =
         (1 << PLDM_ACTIVATION_SELF_CONTAINED) |
@@ -1864,6 +1877,90 @@ TEST_F(DeviceUpdaterTest, activationTimeoutDiagnosticPrecedesDeviceCompletion)
     EXPECT_EQ(connection->loggingCalls.size(), 1U);
     EXPECT_EQ(updater.deviceUpdaterState.current,
               DeviceUpdaterSequence::Invalid);
+    connection->reset();
+}
+
+// The Immediate apply time asks for ISSU. A device that drops the
+// self-contained method in ApplyComplete still gets the self-contained
+// ActivateFirmware, and the task names each component that dropped it when
+// its ApplyComplete arrives.
+TEST_F(DeviceUpdaterTest, immediateKeepsSelfContainedRequestAfterApplyComplete)
+{
+    class CapturingTransport : public PldmTransport
+    {
+      public:
+        CapturingTransport() : PldmTransport(NoInit{}) {}
+        pldm_requester_rc_t sendMsg(pldm_tid_t, const void* tx,
+                                    size_t len) override
+        {
+            const auto* bytes = static_cast<const uint8_t*>(tx);
+            sent.assign(bytes, bytes + len);
+            return PLDM_REQUESTER_SUCCESS;
+        }
+        std::vector<uint8_t> sent;
+    } transport;
+    class ImmediateManager : public DeviceDiagnosticManager
+    {
+      public:
+        using DeviceDiagnosticManager::DeviceDiagnosticManager;
+        bool isApplyTimeImmediate() const override
+        {
+            return true;
+        }
+        ComponentName getComponentName(mctp_eid_t,
+                                       const FirmwareDeviceIDRecord&,
+                                       size_t compIndex) override
+        {
+            return std::format("Component{}", compIndex);
+        }
+    };
+    requester::Handler<requester::Request> handler(
+        &transport, event, instanceIdDb, false, seconds(1), 0, milliseconds(1));
+    ImmediateManager manager(event, handler, instanceIdDb, true);
+    ComponentInfo selfContainedCompInfo{};
+    selfContainedCompInfo[{10, 100}] = std::make_tuple(
+        static_cast<uint8_t>(1), std::string("v"),
+        static_cast<uint16_t>(1 << PLDM_ACTIVATION_SELF_CONTAINED));
+    DeviceUpdater updater(eid, packageBytes.data(), packageBytes.size(),
+                          fwDeviceIDRecord, compImageInfos,
+                          selfContainedCompInfo, compIdNameInfo, 512, &manager);
+    auto& connection =
+        utils::RecordingAsioConnectionProvider::getAsioConnection();
+    connection->reset();
+
+    // Component 0 left the method out in ApplyComplete and is named in the
+    // task right then; component 1 changed nothing and is not
+    updater.accumulateActivationModifications(
+        0, bitfield16_t{1 << PLDM_ACTIVATION_AUTOMATIC});
+    updater.accumulateActivationModifications(1, bitfield16_t{});
+#ifdef OEM_NVIDIA
+    ASSERT_EQ(connection->loggingCalls.size(), 1U);
+    EXPECT_EQ(connection->loggingCalls.front().messageId,
+              "NvidiaUpdate.1.5.ISSUActivationMethodChanged");
+    EXPECT_EQ(connection->loggingCalls.front().severity,
+              "xyz.openbmc_project.Logging.Entry.Level.Critical");
+    EXPECT_EQ(connection->loggingCalls.front().additionalData.at(
+                  "REDFISH_MESSAGE_ARGS"),
+              "Component0");
+#endif
+    connection->reset();
+
+    std::optional<int> result;
+    exec::async_scope scope;
+    auto activate = [&]() -> exec::task<void> {
+        result = co_await updater.sendActivateFirmwareRequest();
+    };
+    scope.spawn(activate());
+    ASSERT_EQ(handler.handlers.size(), 1U);
+    ASSERT_GT(transport.sent.size(), sizeof(pldm_msg_hdr));
+    EXPECT_EQ(transport.sent[sizeof(pldm_msg_hdr)],
+              PLDM_ACTIVATE_SELF_CONTAINED_COMPONENTS);
+    // The request itself reports nothing more
+    EXPECT_TRUE(connection->loggingCalls.empty());
+
+    // The device never answers: end the request
+    handler.instanceIdExpiryCallBack(handler.handlers.begin()->first);
+    stdexec::sync_wait(scope.on_empty());
     connection->reset();
 }
 

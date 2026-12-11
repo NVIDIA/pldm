@@ -386,15 +386,17 @@ class DeviceUpdater
     /** @brief Accumulate component activation modifications from ApplyComplete
      *         responses
      *
+     *  When the response leaves the self-contained method out and the
+     *  self-contained ActivateFirmware goes out anyway, because Immediate
+     *  asks for ISSU, the component is reported in the task.
+     *
+     *  @param[in] componentIndex - Index of the component whose
+     *                              ApplyComplete response this is
      *  @param[in] compActivationModification - Activation modification from
      *                                          ApplyComplete response
      */
     void accumulateActivationModifications(
-        bitfield16_t compActivationModification)
-    {
-        componentActivationModifications.value |=
-            compActivationModification.value;
-    }
+        size_t componentIndex, bitfield16_t compActivationModification);
 
     /** @brief Activation methods to report in a component's AwaitToActivate
      *
@@ -666,6 +668,12 @@ class DeviceUpdater
      * otherwise
      */
     bool isLiveActivationSupported() const;
+
+    /** @brief Whether an ApplyComplete changed the activation methods
+     *         (ComponentActivationMethodsModification) and left the
+     *         self-contained method out
+     */
+    bool applyCompleteExcludesSelfContained() const;
 
     /** @brief Wait for self-contained activation to complete
      *

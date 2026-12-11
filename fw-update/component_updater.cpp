@@ -940,7 +940,7 @@ void ComponentUpdater::applyCompleteSucceededStatusHandler(
     logComponentUpdateDuration();
 
     deviceUpdater->accumulateActivationModifications(
-        compActivationModification);
+        componentIndex, compActivationModification);
 
     updateManager->createMessageRegistry(eid, fwDeviceIDRecord, componentIndex,
                                          updateSuccessful);

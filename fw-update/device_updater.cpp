@@ -1470,9 +1470,12 @@ bool DeviceUpdater::isLiveActivationSupported() const
     // other activation method available at all) could never have its update
     // completed, since the alternative methods it doesn't support could
     // never be used either.
-    if (componentActivationModifications.value != 0 &&
-        !(componentActivationModifications.value &
-          (1 << PLDM_ACTIVATION_SELF_CONTAINED)))
+    //
+    // The Immediate apply time asks for an in-service update (ISSU): the
+    // self-contained request then still goes out, so that the device
+    // itself answers why it cannot activate that way and can record it.
+    // accumulateActivationModifications() reports the component in the task.
+    if (applyCompleteExcludesSelfContained() && !userRequestsImmediate)
     {
         return false;
     }
@@ -1483,6 +1486,42 @@ bool DeviceUpdater::isLiveActivationSupported() const
     }
 
     return true;
+}
+
+void DeviceUpdater::accumulateActivationModifications(
+    size_t componentIndex, bitfield16_t compActivationModification)
+{
+    componentActivationModifications.value |= compActivationModification.value;
+
+    const bool droppedSelfContained = compActivationModification.value != 0 &&
+                                      !(compActivationModification.value &
+                                        (1 << PLDM_ACTIVATION_SELF_CONTAINED));
+    // Under Immediate the self-contained request still goes out; see
+    // isLiveActivationSupported()
+    if (!droppedSelfContained || !updateManager->isApplyTimeImmediate() ||
+        !isLiveActivationSupported())
+    {
+        return;
+    }
+    // A component without an inventory name is named by its device
+    auto component =
+        updateManager->getComponentName(eid, fwDeviceIDRecord, componentIndex);
+    if (component.empty())
+    {
+        component = updateManager->getDeviceName(eid);
+    }
+    error(
+        "ISSU: {COMPONENT} (EID={EID}) dropped self-contained activation in ApplyComplete; the self-contained ActivateFirmware is sent anyway",
+        "COMPONENT", component, "EID", eid);
+    logFirmwareUpdateMessage(NvidiaUpdateMessage::issuActivationMethodChanged,
+                             {.component = component});
+}
+
+bool DeviceUpdater::applyCompleteExcludesSelfContained() const
+{
+    return componentActivationModifications.value != 0 &&
+           !(componentActivationModifications.value &
+             (1 << PLDM_ACTIVATION_SELF_CONTAINED));
 }
 
 exec::task<void> DeviceUpdater::waitForSelfContainedActivation(
