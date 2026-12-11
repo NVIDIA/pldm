@@ -39,9 +39,9 @@
  * (tal::nst::DeviceReadout: URN, detail as sent, sensor ids, announced
  * knobs) and serves nothing on D-Bus itself. The producer publishes that
  * read-out as one com.nvidia.Telemetry.Nst.Device object per
- * device (SchemaId, DeviceUUIDv8, DeviceId, SensorIds, Knobs) on its own
- * service; a Redfish layer finds the objects by interface through
- * the object mapper, any service, any path, and composes the NST
+ * device (SchemaId, DeviceUUIDv8, DeviceId, SensorIds, SensorPeriods,
+ * Knobs) on its own service; a Redfish layer finds the objects by interface
+ * through the object mapper, any service, any path, and composes the NST
  * SensorManifest and KnobManifest views from them.
  *
  * Placement in pldmd. The rule says: on the device's inventory object when
@@ -75,6 +75,12 @@ inline constexpr std::string_view kReadoutRoot =
  *  other character is written as '_' too. Empty for an empty URN. */
 std::string readoutObjectPath(std::string_view deviceUuidv8);
 
+/** The sensor periods of a read-out as one journal text: "<id>:<ms>" per
+ *  sensor in sensorIds order, space separated ("1:249 9:30000"); a period
+ *  pldmd did not state reads 0. Device.SensorPeriods carries the same
+ *  pairs; the journal line shows them without a D-Bus or Redfish client. */
+std::string sensorPeriodsText(const tal::nst::DeviceReadout& readout);
+
 /** Resolves a read-out identity (the terminus position text "CPU_<n>" pldmd
  *  puts on its records) to the terminus name, nullopt when no terminus
  *  carries it.
@@ -91,6 +97,8 @@ struct ReadoutObject
     std::string identity;
     std::string path;
     std::unique_ptr<ReadoutIntf> object;
+    /** the periods last written to the journal for this device */
+    std::vector<uint32_t> sensorPeriodsMs{};
 };
 
 /** What one apply() did; the test pins the coalescing rule with it. */
@@ -103,7 +111,7 @@ struct ReadoutChange
         Created,   /**< object created; one InterfacesAdded with every
                     *   property, no PropertiesChanged */
         Unchanged, /**< every property equal: no signal */
-        Updated,   /**< the five setters run with their signal skipped,
+        Updated,   /**< the six setters run with their signal skipped,
                     *   then one PropertiesChanged naming what changed */
         Removed    /**< object destroyed: one InterfacesRemoved */
     };

@@ -289,18 +289,19 @@ nvidia_tal = dependency('nvidia-tal', required: true)
 
 # common/shared_mem_manager.cpp is part of every build and fills the
 # producer contract v3 fields of the nvidia-tal record
-# (tal::TelemetryData::definition and identity), with NST on or off. An
+# (tal::TelemetryData::definition, identity and periodMs), with NST on or
+# off. periodMs is the newest of the three, so it is the one probed. An
 # older installed nvidia-tal would fail in the middle of the build with an
 # unrelated error, so configure stops here with the reason. A subproject
 # nvidia-tal is taken at its current head and cannot be probed.
 if nvidia_tal.type_name() != 'internal' and not cpp.has_member(
     'tal::TelemetryData',
-    'definition',
+    'periodMs',
     prefix: '#include <tal.hpp>',
     dependencies: nvidia_tal,
 )
     error(
-        'pldm needs a nvidia-tal with the producer contract v3 record (tal::TelemetryData::definition); the installed tal.hpp is older, update nvidia-tal',
+        'pldm needs a nvidia-tal whose record carries the period (tal::TelemetryData::periodMs); the installed tal.hpp is older, update nvidia-tal',
     )
 endif
 
@@ -352,27 +353,24 @@ if nst_opt.allowed()
         dependencies: nvidia_tal,
     )
         nst_missing = 'the installed nvidia-tal has no participant read-out API (tal::nst::ParticipantReadout, TelemetryAggregator::onNstParticipantChanged); tal.hpp is older'
-    elif not cpp.compiles(
-        '''
-        #include <nst/definitions.hpp>
-        const tal::nst::Definition* rows[] = {
-            &tal::nst::cpu::frequency,
-            &tal::nst::cpu::cpu_rail_voltage,
-            &tal::nst::cpu::soc_rail_voltage,
-            &tal::nst::cpu::compute_overtemp,
-            &tal::nst::cpu::system_overtemp,
-            &tal::nst::cpu::edpp_enforced,
-        };
-        ''',
-        name: 'nvidia-tal catalog has the CPU frequency, rail voltage, over-temperature and EDPp rows',
-        dependencies: nvidia_tal,
-    )
-        nst_missing = 'the catalog of the installed nvidia-tal is older than revision 2026.12.21a (no cpu rows frequency, cpu_rail_voltage, soc_rail_voltage, compute_overtemp, system_overtemp, edpp_enforced)'
     elif not cpp.has_header(
         'com/nvidia/Telemetry/Nst/Device/server.hpp',
         dependencies: phosphor_dbus_interfaces,
     )
         nst_missing = 'the installed phosphor-dbus-interfaces has no com.nvidia.Telemetry.Nst.Device'
+    elif not cpp.compiles(
+        '''
+        #include <com/nvidia/Telemetry/Nst/Device/server.hpp>
+        using Dev = sdbusplus::com::nvidia::Telemetry::Nst::server::Device;
+        auto probe(const Dev& d)
+        {
+            return d.sensorPeriods();
+        }
+        ''',
+        name: 'phosphor-dbus-interfaces has Device.SensorPeriods',
+        dependencies: phosphor_dbus_interfaces,
+    )
+        nst_missing = 'the installed phosphor-dbus-interfaces has no Device.SensorPeriods (com.nvidia.Telemetry.Nst.Device is older)'
     elif not cpp.has_header(
         'com/nvidia/Telemetry/Nst/Participant/server.hpp',
         dependencies: phosphor_dbus_interfaces,

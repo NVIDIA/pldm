@@ -37,6 +37,8 @@
 
 using namespace pldm::platform_mc::nst;
 
+using Periods = std::vector<std::tuple<int32_t, uint32_t>>;
+
 namespace
 {
 
@@ -56,6 +58,7 @@ tal::nst::DeviceReadout cpuReadout()
     r.serialNumber = "0100000081C1187800000014C0810508";
     r.catalogueRevision = "r12"; // carried by the read-out, not published
     r.sensorIds = {1, 2, 3};
+    r.sensorPeriodsMs = {249, 249, 30000};
     r.knobs = {{"CPUPower", 0xFFFFFFFFu}};
     return r;
 }
@@ -102,6 +105,9 @@ TEST_F(NstReadoutTest, FirstCallbackCreatesTheObjectWithEveryProperty)
     EXPECT_EQ(kUrn, object.deviceUUIDv8());
     EXPECT_EQ("0100000081C1187800000014C0810508", object.deviceId());
     EXPECT_EQ((std::vector<int32_t>{1, 2, 3}), object.sensorIds());
+    // each sensor id beside the period pldmd stated for it
+    const Periods periods{{1, 249}, {2, 249}, {3, 30000}};
+    EXPECT_EQ(periods, object.sensorPeriods());
     const std::vector<std::tuple<std::string, uint32_t>> knobs{
         {"CPUPower", 0xFFFFFFFFu}};
     EXPECT_EQ(knobs, object.knobs());
@@ -117,12 +123,14 @@ TEST_F(NstReadoutTest, UpdateKeepsTheObjectAndNamesTheChangedProperties)
     readout.serialNumber = "ABCDEF0123456789ABCDEF0123456789";
     readout.deviceId = readout.serialNumber;
     readout.sensorIds = {1, 2, 3, 4};
+    readout.sensorPeriodsMs = {249, 249, 30000, 30000};
     const auto change = publisher.apply(readout, false);
     EXPECT_EQ(ReadoutChange::Kind::Updated, change.kind);
-    EXPECT_EQ((std::vector<std::string>{"DeviceId", "SensorIds"}),
-              change.changed)
-        << "one signal names both; the read-out's serialNumber is not a "
-           "Device property";
+    EXPECT_EQ(
+        (std::vector<std::string>{"DeviceId", "SensorIds", "SensorPeriods"}),
+        change.changed)
+        << "one signal names all three (the periods follow the ids); the "
+           "read-out's serialNumber is not a Device property";
 
     ASSERT_EQ(1u, publisher.size());
     const auto* entry = publisher.find(kIdentity);
@@ -131,11 +139,59 @@ TEST_F(NstReadoutTest, UpdateKeepsTheObjectAndNamesTheChangedProperties)
     EXPECT_EQ(kPath, entry->path);
     EXPECT_EQ("ABCDEF0123456789ABCDEF0123456789", entry->object->deviceId());
     EXPECT_EQ((std::vector<int32_t>{1, 2, 3, 4}), entry->object->sensorIds());
+    const Periods periods{{1, 249}, {2, 249}, {3, 30000}, {4, 30000}};
+    EXPECT_EQ(periods, entry->object->sensorPeriods());
     EXPECT_EQ(kUrn, entry->object->deviceUUIDv8());
 
     const auto same = publisher.apply(readout, false);
     EXPECT_EQ(ReadoutChange::Kind::Unchanged, same.kind);
     EXPECT_TRUE(same.changed.empty());
+}
+
+TEST(NstReadoutPeriods, TextPairsEachSensorIdWithItsPeriod)
+{
+    EXPECT_EQ("1:249 2:249 3:30000", sensorPeriodsText(cpuReadout()));
+    // a producer that states none: zeros, still one entry per sensor
+    auto none = cpuReadout();
+    none.sensorPeriodsMs = {0, 0, 0};
+    EXPECT_EQ("1:0 2:0 3:0", sensorPeriodsText(none));
+    // lists of different lengths (not expected): the common part only
+    auto shorter = cpuReadout();
+    shorter.sensorPeriodsMs = {249};
+    EXPECT_EQ("1:249", sensorPeriodsText(shorter));
+    EXPECT_EQ("", sensorPeriodsText(tal::nst::DeviceReadout{}));
+}
+
+TEST_F(NstReadoutTest, APeriodChangeAloneNamesSensorPeriodsOnly)
+{
+    ASSERT_EQ(ReadoutChange::Kind::Created,
+              publisher.apply(cpuReadout(), false).kind);
+    // sensor 3 is now read on every cycle: SensorPeriods moves, SensorIds
+    // and the object stay as they are
+    auto readout = cpuReadout();
+    readout.sensorPeriodsMs = {249, 249, 249};
+    const auto change = publisher.apply(readout, false);
+    EXPECT_EQ(ReadoutChange::Kind::Updated, change.kind);
+    EXPECT_EQ((std::vector<std::string>{"SensorPeriods"}), change.changed);
+    EXPECT_EQ(1u, publisher.size());
+
+    const auto& object = *publisher.find(kIdentity)->object;
+    const Periods periods{{1, 249}, {2, 249}, {3, 249}};
+    EXPECT_EQ(periods, object.sensorPeriods());
+    EXPECT_EQ((std::vector<int32_t>{1, 2, 3}), object.sensorIds());
+}
+
+TEST_F(NstReadoutTest, ASensorWithNoStatedPeriodIsPublishedWithZero)
+{
+    // a period list shorter than the id list (not expected from the
+    // module): every id still has an entry, 0 for the ones not stated
+    auto readout = cpuReadout();
+    readout.sensorPeriodsMs = {249};
+    ASSERT_EQ(ReadoutChange::Kind::Created,
+              publisher.apply(readout, false).kind);
+    const auto& object = *publisher.find(kIdentity)->object;
+    const Periods periods{{1, 249}, {2, 0}, {3, 0}};
+    EXPECT_EQ(periods, object.sensorPeriods());
 }
 
 TEST_F(NstReadoutTest, RemovedDropsTheObject)
@@ -189,18 +245,20 @@ TEST_F(NstReadoutTest, EveryReadoutPropertyIsNamedWhenItChanges)
               publisher.apply(cpuReadout(), false).kind);
 
     // The URN text differs but maps to the same object path, so the object
-    // is updated in place and all five properties move in one signal.
+    // is updated in place and all six properties move in one signal.
     auto readout = cpuReadout();
     readout.schemaId = 0x1649;
     readout.deviceUuidv8 = "00001648.0000.8000.8000.0123456789ab";
     readout.deviceId = "FFFFFFFF";
     readout.sensorIds = {7};
+    readout.sensorPeriodsMs = {999};
     readout.knobs = {{"CPUPower", 0u}, {"GPUPower", 1u}};
     const auto change = publisher.apply(readout, false);
     EXPECT_EQ(ReadoutChange::Kind::Updated, change.kind);
-    EXPECT_EQ((std::vector<std::string>{"DeviceId", "DeviceUUIDv8", "Knobs",
-                                        "SchemaId", "SensorIds"}),
-              change.changed);
+    EXPECT_EQ(
+        (std::vector<std::string>{"DeviceId", "DeviceUUIDv8", "Knobs",
+                                  "SchemaId", "SensorIds", "SensorPeriods"}),
+        change.changed);
 
     const auto* entry = publisher.find(kIdentity);
     ASSERT_NE(nullptr, entry);
@@ -209,6 +267,8 @@ TEST_F(NstReadoutTest, EveryReadoutPropertyIsNamedWhenItChanges)
     EXPECT_EQ(readout.deviceUuidv8, entry->object->deviceUUIDv8());
     EXPECT_EQ("FFFFFFFF", entry->object->deviceId());
     EXPECT_EQ((std::vector<int32_t>{7}), entry->object->sensorIds());
+    const Periods periods{{7, 999}};
+    EXPECT_EQ(periods, entry->object->sensorPeriods());
     const std::vector<std::tuple<std::string, uint32_t>> knobs{
         {"CPUPower", 0u}, {"GPUPower", 1u}};
     EXPECT_EQ(knobs, entry->object->knobs());

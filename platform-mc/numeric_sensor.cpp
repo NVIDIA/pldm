@@ -19,6 +19,9 @@
 #include "libpldm/platform.h"
 
 #include "common/shared_mem_manager.hpp"
+#ifdef ENABLE_NST
+#include "nst_rule.hpp"
+#endif
 
 #include <phosphor-logging/lg2.hpp>
 #include <tal.hpp>
@@ -779,10 +782,14 @@ void NumericSensor::updateReading(bool available, bool functional, double value)
 #ifdef ENABLE_NST
             // The NST facts ride on the record (contract v3); the view of
             // nstIdentity is valid until the flush, this object outlives
-            // it (see ~NumericSensor()).
+            // it (see ~NumericSensor()). The period is taken per record:
+            // isPriority is settled when the polling lists are built, after
+            // the sensor is created.
             pldm::shmem_utils::SharedMemoryManager::cacheTALData(
                 objPath, ifaceName, propertyName, rawSmbpbiData, propValue,
-                endpoint, talRc, nstDefinition, nstIdentity);
+                endpoint, talRc, nstDefinition, nstIdentity,
+                nstDefinition != nullptr ? nst::periodMs(isPriority, updateTime)
+                                         : 0);
 #else
             pldm::shmem_utils::SharedMemoryManager::cacheTALData(
                 objPath, ifaceName, propertyName, rawSmbpbiData, propValue,

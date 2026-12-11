@@ -21,6 +21,7 @@
 #include <phosphor-logging/lg2.hpp>
 #include <sdbusplus/message.hpp>
 
+#include <algorithm>
 #include <map>
 #include <tuple>
 #include <utility>
@@ -34,6 +35,7 @@ namespace
 
 using DeviceIntf = sdbusplus::server::com::nvidia::telemetry::nst::Device;
 using KnobTuple = std::tuple<std::string, uint32_t>;
+using PeriodTuple = std::tuple<int32_t, uint32_t>;
 
 std::vector<KnobTuple> knobTuples(const std::vector<tal::nst::KnobReadout>& in)
 {
@@ -47,8 +49,26 @@ std::vector<KnobTuple> knobTuples(const std::vector<tal::nst::KnobReadout>& in)
 }
 
 /** The value of one read-out property as PropertiesChanged carries it. */
-using PropertyValue = std::variant<uint32_t, std::string, std::vector<int32_t>,
-                                   std::vector<KnobTuple>>;
+using PropertyValue =
+    std::variant<uint32_t, std::string, std::vector<int32_t>,
+                 std::vector<PeriodTuple>, std::vector<KnobTuple>>;
+
+/** Device.SensorPeriods: (sensor id, period in ms) for every sensor of
+ *  the read-out, in sensorIds order. The module hands the two lists over
+ *  in step; an id it gave no period for reads 0 (not stated). */
+std::vector<PeriodTuple> periodTuples(const tal::nst::DeviceReadout& readout)
+{
+    std::vector<PeriodTuple> out;
+    out.reserve(readout.sensorIds.size());
+    for (size_t i = 0; i < readout.sensorIds.size(); ++i)
+    {
+        out.emplace_back(readout.sensorIds[i],
+                         i < readout.sensorPeriodsMs.size()
+                             ? readout.sensorPeriodsMs[i]
+                             : 0);
+    }
+    return out;
+}
 using ChangedProperties = std::map<std::string, PropertyValue>;
 
 /** One org.freedesktop.DBus.Properties.PropertiesChanged signal naming
@@ -85,6 +105,24 @@ std::string readoutObjectPath(std::string_view deviceUuidv8)
         path += ok ? c : '_';
     }
     return path;
+}
+
+std::string sensorPeriodsText(const tal::nst::DeviceReadout& readout)
+{
+    std::string text;
+    const size_t count =
+        std::min(readout.sensorIds.size(), readout.sensorPeriodsMs.size());
+    for (size_t i = 0; i < count; ++i)
+    {
+        if (!text.empty())
+        {
+            text += ' ';
+        }
+        text += std::to_string(readout.sensorIds[i]);
+        text += ':';
+        text += std::to_string(readout.sensorPeriodsMs[i]);
+    }
+    return text;
 }
 
 struct ReadoutPublisher::State
@@ -178,9 +216,9 @@ ReadoutChange ReadoutPublisher::State::create(
     // InterfacesAdded carries the complete read-out, no PropertiesChanged.
     // The read-out's serialNumber and catalogueRevision are not published:
     // the Device interface carries SchemaId, DeviceUUIDv8, DeviceId,
-    // SensorIds and Knobs only; the serial reaches the wire through
-    // describeDevice. The read-out identity (the CPU position text) keys
-    // the object here and has no property; DeviceId is the read-out's
+    // SensorIds, SensorPeriods and Knobs only; the serial reaches the wire
+    // through describeDevice. The read-out identity (the CPU position text)
+    // keys the object here and has no property; DeviceId is the read-out's
     // deviceId (DeviceDetail.id as sent).
     auto object = std::make_unique<ReadoutIntf>(
         bus, path.c_str(), ReadoutIntf::action::defer_emit);
@@ -188,12 +226,22 @@ ReadoutChange ReadoutPublisher::State::create(
     object->DeviceIntf::deviceUUIDv8(readout.deviceUuidv8, true);
     object->DeviceIntf::deviceId(readout.deviceId, true);
     object->DeviceIntf::sensorIds(readout.sensorIds, true);
+    object->DeviceIntf::sensorPeriods(periodTuples(readout), true);
     object->DeviceIntf::knobs(knobTuples(readout.knobs), true);
     object->emit_object_added();
 
     objects.insert_or_assign(
         readout.identity,
-        ReadoutObject{readout.identity, path, std::move(object)});
+        ReadoutObject{readout.identity, path, std::move(object),
+                      readout.sensorPeriodsMs});
+    if (!readout.sensorPeriodsMs.empty())
+    {
+        // A device that registers before its first sensor has no period
+        // to name yet; the update that brings the sensors logs them.
+        lg2::info("NST read-out: device {ID} sensor periods (id:ms) {PERIODS}",
+                  "ID", readout.identity, "PERIODS",
+                  sensorPeriodsText(readout));
+    }
     ReadoutChange change;
     change.kind = ReadoutChange::Kind::Created;
     return change;
@@ -206,6 +254,16 @@ ReadoutChange ReadoutPublisher::State::update(
     // Each setter skips its own signal; what changed goes out in one
     // PropertiesChanged at the end: one signal per callback.
     ChangedProperties changed;
+    if (entry.sensorPeriodsMs != readout.sensorPeriodsMs)
+    {
+        // SensorPeriods below carries the periods; the journal names them
+        // too, once per change (a sensor registered, or its polling list
+        // was rebuilt), so they can be read without a Redfish layer.
+        entry.sensorPeriodsMs = readout.sensorPeriodsMs;
+        lg2::info("NST read-out: device {ID} sensor periods (id:ms) {PERIODS}",
+                  "ID", readout.identity, "PERIODS",
+                  sensorPeriodsText(readout));
+    }
     auto& object = *entry.object;
     auto set = [&object,
                 &changed](const char* name, auto value, auto get, auto setter) {
@@ -231,6 +289,11 @@ ReadoutChange ReadoutPublisher::State::update(
         static_cast<std::vector<int32_t> (Dev::*)() const>(&Dev::sensorIds),
         static_cast<std::vector<int32_t> (Dev::*)(std::vector<int32_t>, bool)>(
             &Dev::sensorIds));
+    set("SensorPeriods", periodTuples(readout),
+        static_cast<std::vector<PeriodTuple> (Dev::*)() const>(
+            &Dev::sensorPeriods),
+        static_cast<std::vector<PeriodTuple> (
+            Dev::*)(std::vector<PeriodTuple>, bool)>(&Dev::sensorPeriods));
     set("Knobs", knobTuples(readout.knobs),
         static_cast<std::vector<KnobTuple> (Dev::*)() const>(&Dev::knobs),
         static_cast<std::vector<KnobTuple> (

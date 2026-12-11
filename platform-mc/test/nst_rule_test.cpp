@@ -557,6 +557,80 @@ TEST_F(NstKnobBridgeTest, IdentityIsTheCpuPositionFromTheConfiguration)
     EXPECT_NE(sensor->nstIdentity.data(), cpu0.nstIdentity().data());
 }
 
+TEST(NstPeriod, IsThePeriodOfThePollingLoopOfTheSensor)
+{
+    constexpr uint32_t fastMs = SENSOR_POLLING_TIME;
+    constexpr uint32_t slowMs = DEFAULT_RR_REFRESH_LIMIT_IN_MS;
+    constexpr uint64_t fastUsec = uint64_t{fastMs} * 1000;
+    constexpr uint64_t slowUsec = uint64_t{slowMs} * 1000;
+    constexpr uint64_t notPolled = std::numeric_limits<uint64_t>::max();
+    // priority: the polling cycle, whatever interval the PDR states
+    EXPECT_EQ(nst::periodMs(true, 0), fastMs);
+    EXPECT_EQ(nst::periodMs(true, fastUsec), fastMs);
+    EXPECT_EQ(nst::periodMs(true, fastUsec + 1), fastMs);
+    EXPECT_EQ(nst::periodMs(true, 1000000), fastMs);
+    EXPECT_EQ(nst::periodMs(true, 5 * fastUsec), fastMs);
+    EXPECT_EQ(nst::periodMs(true, notPolled - 1), fastMs);
+    // round-robin: the refresh limit, whatever interval the PDR states
+    EXPECT_EQ(nst::periodMs(false, 0), slowMs);
+    EXPECT_EQ(nst::periodMs(false, slowUsec + 5000), slowMs);
+    EXPECT_EQ(nst::periodMs(false, notPolled - 1), slowMs);
+    // no PDR interval: the sensor is not polled, nothing is stated
+    EXPECT_EQ(nst::periodMs(true, notPolled), 0u);
+    EXPECT_EQ(nst::periodMs(false, notPolled), 0u);
+    static_assert(nst::periodMs(true, 0) == fastMs);
+    static_assert(nst::periodMs(false, 0) == slowMs);
+}
+
+// The stated period is a lower bound: the read rule of a sensor
+// (NumericSensor::needsUpdate) never accepts a reading sooner than the
+// period after the last one, at the times the polling loop asks. Fixed
+// timestamps, no clock.
+TEST(NstPeriod, ReadRuleNeverAcceptsAGapShorterThanTheStatedPeriod)
+{
+    constexpr uint64_t cycleUsec = uint64_t{SENSOR_POLLING_TIME} * 1000;
+    constexpr uint64_t limitUsec =
+        uint64_t{DEFAULT_RR_REFRESH_LIMIT_IN_MS} * 1000;
+    std::string inventoryPath = kInventoryPath;
+    std::string name = "ProcessorModule_0_CPU_0_Power_0";
+    auto sensor = std::make_shared<NumericSensor>(
+        kTid, true,
+        makeNumericSensorPdr(0x203, PLDM_ENTITY_PROC, PLDM_SENSOR_UNIT_WATTS),
+        name, inventoryPath, nullptr);
+    constexpr uint64_t t0 = 1000000000;
+    // PDR intervals shorter than, equal to, just over and well over a cycle
+    for (uint64_t interval :
+         {uint64_t{0}, cycleUsec / 2, cycleUsec, cycleUsec + 1000,
+          uint64_t{1000000}, 5 * cycleUsec + 1})
+    {
+        sensor->updateTime = interval;
+        // Priority: the loop asks once per cycle, and a cycle can run
+        // late (here by 2 ms). The first tick that is accepted is the gap.
+        sensor->isPriority = true;
+        sensor->setLastUpdatedTimeStamp(t0);
+        uint64_t gapUsec = 0;
+        for (uint64_t tick = 1; tick <= 8 && gapUsec == 0; ++tick)
+        {
+            const uint64_t t = t0 + tick * (cycleUsec + 2000);
+            if (sensor->needsUpdate(t))
+            {
+                gapUsec = t - t0;
+            }
+        }
+        ASSERT_NE(gapUsec, 0u) << interval;
+        EXPECT_GE(gapUsec, uint64_t{nst::periodMs(true, interval)} * 1000)
+            << interval;
+        // Round-robin: nothing is accepted at the refresh limit or before
+        // it; the period states that limit.
+        sensor->isPriority = false;
+        sensor->setLastUpdatedTimeStamp(t0);
+        EXPECT_FALSE(sensor->needsUpdate(t0 + limitUsec)) << interval;
+        EXPECT_FALSE(sensor->needsUpdate(
+            t0 + uint64_t{nst::periodMs(false, interval)} * 1000 - 1))
+            << interval;
+    }
+}
+
 TEST(NstFeedRecord, SensorFactsRideOnEveryRecord)
 {
     using pldm::shmem_utils::SharedMemoryManager;
@@ -606,6 +680,22 @@ TEST(NstFeedRecord, SensorFactsRideOnEveryRecord)
     EXPECT_EQ(batch[1].devicePath, plain->path);
     EXPECT_EQ(batch[1].definition, nullptr);
     EXPECT_TRUE(batch[1].identity.empty());
+    // The third fact: the period of the loop the sensor is polled in, as
+    // the sensor stands when the record is made. A sensor outside the
+    // streamed set states none.
+    EXPECT_EQ(batch[0].periodMs,
+              nst::periodMs(streamed->isPriority, streamed->updateTime));
+    EXPECT_EQ(batch[1].periodMs, 0u);
+    streamed->updateTime = 0; // the PDR asks for no slower rate
+    streamed->isPriority = true;
+    streamed->updateReading(true, true, 124.0);
+    streamed->isPriority = false; // the polling lists were rebuilt
+    streamed->updateReading(true, true, 125.0);
+    ASSERT_EQ(SharedMemoryManager::pendingCount(), 4u);
+    EXPECT_EQ(SharedMemoryManager::pending()[2].periodMs,
+              static_cast<uint32_t>(SENSOR_POLLING_TIME));
+    EXPECT_EQ(SharedMemoryManager::pending()[3].periodMs,
+              static_cast<uint32_t>(DEFAULT_RR_REFRESH_LIMIT_IN_MS));
 
     // Destroying a sensor flushes the batch first: no record is left
     // viewing a buffer that is gone.

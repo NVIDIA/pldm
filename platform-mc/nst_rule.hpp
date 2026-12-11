@@ -18,7 +18,9 @@
 
 #include <tal.hpp>
 
+#include <algorithm>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -86,6 +88,34 @@ std::string_view auxNameOf(std::string_view name);
  *  catalog does not carry does not build. nullptr: not streamed. */
 const tal::nst::Definition* definitionFor(uint16_t entityType,
                                           std::string_view sensorName);
+
+/** How often pldmd looks at a numeric sensor, in milliseconds: the third
+ *  fact on a record (tal::TelemetryData::periodMs). It is the period of
+ *  the polling loop the sensor is in (SensorManager::doSensorPollingTask),
+ *  not the update interval of the sensor's PDR.
+ *
+ *  A priority sensor (temperature, power, energy:
+ *  SensorManager::isPriority) is looked at once per polling cycle: the
+ *  cycle (sensor-polling-time). Every other sensor is read in turn, no
+ *  sooner than the round-robin refresh limit: that limit
+ *  (rr-refresh-limit). Both are pldmd build options, so the period
+ *  follows the image.
+ *
+ *  The period is a lower bound. A sensor is read in its loop only when
+ *  its PDR interval has passed (NumericSensor::needsUpdate), so a sensor
+ *  with a longer interval is updated less often than the period, never
+ *  more often. `updateTimeUsec` is that interval (NumericSensor::updateTime)
+ *  and is used for one thing: a sensor whose PDR states none (the uint64
+ *  maximum) is not polled, and its period is 0, not stated. */
+constexpr uint32_t periodMs(bool priority, uint64_t updateTimeUsec)
+{
+    if (updateTimeUsec == std::numeric_limits<uint64_t>::max())
+    {
+        return 0;
+    }
+    return priority ? static_cast<uint32_t>(SENSOR_POLLING_TIME)
+                    : static_cast<uint32_t>(DEFAULT_RR_REFRESH_LIMIT_IN_MS);
+}
 
 /** The CPU power knob (decided 10 Nov 2026): one CpuPower
  *  knob per CPU, applied through the volatile TDP cap effecter; the

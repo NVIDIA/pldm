@@ -76,6 +76,10 @@ class SharedMemoryManager
      *  next updateAggregateTelemetryOnTAL() (the caller flushes before it
      *  destroys or reassigns that buffer). Callers that pass neither get
      *  today's record.
+     *
+     *  `periodMs` is the third fact: how often pldmd updates the value, in
+     *  milliseconds (platform_mc::nst::periodMs()); 0: not stated. The NST
+     *  module reports it in the device read-out and never sends it.
      */
     static void cacheTALData(
         const std::string& objPath, const std::string& iface,
@@ -84,7 +88,7 @@ class SharedMemoryManager
         const std::string& associatedEntity = {},
         TalRC rc = TalRC::TelemetryAvailable,
         const tal::nst::Definition* definition = nullptr,
-        std::string_view identity = {});
+        std::string_view identity = {}, uint32_t periodMs = 0);
 
     /** @brief Stamp queued records with the current steady-clock ms,
      *         hand them off to TAL as a single batch, and clear the buffer.
