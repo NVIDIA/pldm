@@ -6,9 +6,17 @@
 # A local path_instructions entry replaces the inherited entry that has the
 # same path. Keep the pldm C/C++ addenda under a path string that differs
 # from the shared "**/*.{cpp,hpp,c,h}" entry, so that both entries apply.
+#
+# Coding rules live in AGENTS.md (repository) and fw-update/AGENTS.md, which
+# CodeRabbit loads as code guidelines and AI coding agents also read. Do not
+# repeat them here, so that two copies cannot drift apart.
 language: "en-US"
 early_access: false
 inheritance: true
+
+knowledge_base:
+    code_guidelines:
+        enabled: true
 
 reviews:
     path_instructions:
@@ -42,6 +50,162 @@ reviews:
                 D-Bus call. MCTP endpoint discovery runs on the event loop,
                 so start-up and discovery code is not exempt.
               - AP9: literals in unit-test fixtures are not a finding.
+
+        - path: "{pldmtool/**/*fw_update*,tools/fw-update/**}"
+          instructions: |
+              ## Firmware update code outside fw-update/
+              These files serve PLDM firmware update only (DSP0267 1.3.0,
+              "the T5 spec"). fw-update/AGENTS.md does not reach them.
+              - pldmtool: command, field and value names follow the T5
+                spec. Print errors the same way as the other pldmtool
+                commands, without the command name in the message. A new
+                command or option gets a unit test.
+              - tools/fw-update: the package layout follows the T5 spec.
+                Clean names taken from a package before you use them in a
+                path. When the package format code changes, ask for an
+                unpack, pack and full update test of 1.0 and 1.3 packages
+                with downstream devices. Ask whether a feature that assumes
+                NVIDIA manifest conventions is NVIDIA-only.
+
+        - path: "docs/{firmware-update-reporting,fw_update_configuration,pldm_downstream_devices_support}.md"
+          instructions: |
+              ## Firmware update documents
+              The text matches the code and the T5 spec (DSP0267 1.3.0).
+              Platform porting steps belong in the platform porting guide,
+              not in these documents.
+
+    pre_merge_checks:
+        custom_checks:
+            - name: "Firmware update evidence"
+              mode: "warning"
+              uses_linked_issues: false
+              instructions: |
+                  Pass if the MR changes only documentation (AGENTS.md
+                  included) or unit tests, or changes none of these: files
+                  under `fw-update/` or `tools/fw-update/`, a pldmtool
+                  firmware update command, MCTP endpoint discovery code,
+                  or common, requester or NVIDIA OEM code on the update or
+                  recovery path. Otherwise the MR description must show
+                  evidence for the changed behavior:
+                  - Update flow change: integration test results or an IT
+                    plan link for a full bundle update and a single-target
+                    update, device resets during an update, and resets in
+                    steady state.
+                  - Failure path change: mock-responder results with the
+                    Redfish task output for each failure combination,
+                    including no FD response, a lost UA response followed by
+                    the next FD command, and an FD that stops reading early.
+                    Also one successful full update, and a next update to
+                    the same device that passes with pldmd still running.
+                  - Discovery change: results at BMC boot, at a pldmd
+                    restart, for an endpoint that appears after pldmd
+                    starts, and with one downstream device down.
+                  - Redfish message or severity change: the Redfish task
+                    output with the final TaskState and TaskStatus.
+                  - Package tool change: unpack, pack and update results for
+                    the package versions that the tool supports.
+                  - Bug fix: the platform, the failure log, the flow that
+                    reaches it, and a unit test that fails before the
+                    change.
+                  - Performance or memory claim: develop and MR numbers from
+                    the same image and rig: update time, Redfish task
+                    creation time, average and maximum CPU, and lowest
+                    MemAvailable.
+                  Warn with the missing items.
+
+            - name: "D-Bus calls at boot"
+              mode: "warning"
+              uses_linked_issues: false
+              instructions: |
+                  Pass if the MR adds, removes and moves no D-Bus call on the
+                  pldmd start path (BMC boot, pldmd restart, MCTP endpoint
+                  discovery), the firmware inventory refresh path or the
+                  firmware update path. Otherwise the MR description must give
+                  the number of ObjectMapper calls and other D-Bus calls for
+                  each phase (discovery, each firmware refresh, firmware
+                  update), on develop and with this MR. Warn if the numbers
+                  are missing, or if the ObjectMapper count goes up in the
+                  discovery phase.
+
+            - name: "T5 spec conformance"
+              mode: "warning"
+              uses_linked_issues: false
+              instructions: |
+                  Pass if the MR does not change how pldmd sends, answers or
+                  times a PLDM Type 5 command, or how it handles a Type 5
+                  completion code or result value. Otherwise the MR
+                  description must state the DSP0267 behavior that the change
+                  implements, with its section, or name each deviation with
+                  the device and the reason. A choice that the spec allows
+                  with "may" or "should" is not a deviation, and neither is
+                  the handling of an OEM or vendor-defined code. Warn with
+                  the missing items.
+
+            - name: "Redfish message contract"
+              mode: "warning"
+              uses_linked_issues: false
+              instructions: |
+                  Pass if the MR adds, removes or changes no Redfish message
+                  ID, message argument, severity or Resolution, and no
+                  StartUpdate argument. Otherwise the MR description must:
+                  - Link the entry for each message in the firmware update
+                    RAS catalog.
+                  - Link the bmcweb MR, and the phosphor-dbus-interfaces MR
+                    if one is needed, and say that the MRs merge together.
+                  - Confirm that each message ID exists, at that version, in
+                    the message registry that bmcweb ships.
+                  Warn with the missing items.
+
+            - name: "Commit message matches the change"
+              mode: "warning"
+              uses_linked_issues: false
+              instructions: |
+                  Compare each commit message with its diff. Warn if:
+                  - A claim in the message does not match the code, or a
+                    file or test that the message names is not in the MR.
+                  - A behavior change in the diff, including a fix found on
+                    the way, is not in the message.
+                  - A user-visible change or a new default does not give the
+                    old and the new behavior.
+                  - A crash or hang fix does not give the root cause and why
+                    it was not seen before.
+                  - A fix claims an effect in production but changes only
+                    code that pldmd does not run.
+                  - A commit changes code that a later commit in the same MR
+                    deletes.
+
+            - name: "Release branch and sync MRs"
+              mode: "warning"
+              uses_linked_issues: false
+              instructions: |
+                  Pass if the MR targets develop and is not an upstream sync.
+                  For an MR to a release branch (a branch name that ends in
+                  `_br`), the MR description must:
+                  - State the customer or test failure that the MR fixes.
+                  - Link the develop MR that it ports, and include every
+                    develop commit that it depends on, or say why not.
+                  - Hold only the change that the fix needs.
+                  - Make no user-visible change (MessageId, severity,
+                    component name) unless the release owner agreed, and say
+                    who agreed.
+                  For an upstream sync MR, the description lists each
+                  downstream change that the sync drops, with the reason.
+                  Warn with the missing items.
+
+            - name: "Review rules stay current"
+              mode: "warning"
+              uses_linked_issues: false
+              instructions: |
+                  Warn if the MR does one of these without updating the
+                  review rules in the same MR:
+                  - Moves or renames a file or directory, so that a path in
+                    .coderabbit.yaml no longer selects the files it selected
+                    before.
+                  - Changes on purpose a behavior that a rule in an
+                    AGENTS.md file describes.
+                  Also warn if the MR adds a pldm function, type, variable
+                  or source file name to an AGENTS.md file, or a rule without
+                  an ID. The rules state behavior, not code names.
 
 chat:
     auto_reply: true
