@@ -53,6 +53,147 @@ Update Agent (UA) of DSP0267 1.3.0, "the T5 spec".
 - **FW-CP5 Timeout and progress.** Flag a package timeout below the slowest
   device or Item Updater update, and progress at 100 before the terminal state.
 
+## T5 spec rules (T5)
+
+Flag a violation of a "shall". Do not flag a choice that the spec allows with
+"should" or "may" as a spec violation; for a "should", you may ask for the
+reason. Where a rule says that pldm requires more than the spec (marked pldm),
+flag a violation as a pldm rule, not as a spec violation. Cite the spec section.
+
+- **T5-0 OEM and vendor codes.** Do not flag a completion code or result value
+  that the spec does not list, such as an OEM code or a vendor-defined value, as
+  a spec violation, also when pldm returns it. A known code may get its own
+  handling and message, with NVIDIA codes behind the OEM option. An unknown code
+  fails the step with its value in the message.
+
+### Timers (Table 2)
+
+A timer never fires before its minimum, and fires by its maximum when it has
+one. With no maximum, a longer wait is valid.
+
+- **T5-TM1 UA_T2, 60 to 90 s.** Cancel the component when the FD sends no
+  expected transfer command for this long.
+- **T5-TM2 UA_T6, at least 600 s.** For an FD that reports ProgressPercent 0x65,
+  flag a cancel sooner while the UA waits for TransferComplete, VerifyComplete
+  or ApplyComplete. Count from the last exchange with the FD, not from the start
+  of the component.
+- **T5-TM3 UA_T3, at least 180 s.** An FD that reports progress in DOWNLOAD,
+  VERIFY or APPLY (12.12) may be canceled after its ProgressPercent stays
+  unchanged this long; flag a cancel sooner.
+- **T5-TM4 UA_T1, 0.5 to 5 s.** Resend a cancel after BUSY_IN_BACKGROUND within
+  this window (shall).
+- **T5-TM5 UA_T4, 1 to 5 s.** Resend RequestUpdate or
+  RequestDownstreamDeviceUpdate after RETRY_REQUEST_UPDATE after this delay
+  (should).
+- **T5-TM6 UA_T5, 1 to 5 s.** Wait this long for a GetPackageData that the FD
+  announced, then send CancelUpdate (shall).
+- **T5-TM7 UAFD_T1.** Try at least three times when a response asks for a retry.
+- **T5-TM8 FD_T1, 60 to 120 s.** The FD leaves update mode when a command or a
+  response that it expects from the UA does not arrive in this time (Table 15).
+  Flag UA work that can take 60 s while the FD waits for the UA.
+- **T5-TM9 Estimated times.** Start no Table 2 timer until an estimate from the
+  FD has elapsed: UpdateComponent, ActivateFirmware and
+  ActivatePendingComponentImage(Set) (should). The UpdateComponent estimate is
+  preparation time, and the FD may request data before it elapses: flag a
+  component failed when the estimate elapses, with no UA_T2 after it (12.5). The
+  activation estimates are the maximum activation time (12.11, 12.15, 12.16): a
+  GetStatus wait that ends at the estimate is valid, and so is a longer one.
+
+### Commands
+
+- **T5-1 States.** Flag a command sent in a known FD state where the spec does
+  not define it (see the table). Reply COMMAND_NOT_EXPECTED to an FD command out
+  of sequence.
+- **T5-2 RequestUpdate (12.1, 12.17).** UNABLE_TO_INITIATE_UPDATE: the FD stays
+  in IDLE; fail the device, no cancel is needed. RETRY_REQUEST_UPDATE: the FD
+  stays in IDLE; resend after UA_T4 (should). ALREADY_IN_UPDATE_MODE: the UA may
+  send CancelUpdate and then retry, or fail the device with a message. No
+  response: the FD can be in update mode, so CancelUpdate is valid.
+- **T5-3 GetPackageData (12.2).** When the FD announced GetPackageData, the UA
+  should hold PassComponentTable until the package data transfer ends, and
+  cancel the update after PACKAGE_DATA_ERROR.
+- **T5-4 PassComponentTable (12.4).** Pass every applicable component in
+  ascending index order, with the correct TransferFlag (shall).
+- **T5-5 Force (Tables 30, 31).** The force bit overrides only identical or
+  lower stamps or version strings (0x01, 0x02, 0x0A, 0x0B). Flag it when neither
+  ForceUpdate nor the ComponentOptions of the component asks for it (pldm). Do
+  not flag a forced component that fails for another code, such as 0x07 (blocked
+  downgrade), or for missing force support.
+- **T5-6 RequestFirmwareData (12.6).** The offset is relative to the component.
+  The UA shall reply INVALID_TRANSFER_LENGTH unless 32 <= Length <= the
+  MaximumTransferSize sent; DATA_OUT_OF_RANGE with no data when Offset + Length
+  exceeds ComponentImageSize + 32 (compute it without overflow) or when Offset
+  is at or past the end of the image (Table 1); otherwise exactly Length bytes,
+  zero-padded. It shall serve any valid offset, also out of order and repeated,
+  and support at least 1 outstanding request (serve as many as it advertised).
+  Reply CANCEL_PENDING after a cancel. Answer outstanding requests before
+  CancelUpdateComponent when possible (should). RETRY_REQUEST_FW_DATA is valid
+  when the data is not available yet.
+- **T5-7 Completion commands (12.7 to 12.9).** Reply success to an in-sequence
+  TransferComplete, VerifyComplete or ApplyComplete that reports a failure, then
+  handle it. Advance the sequence state in every handler. Send the response
+  before work the FD must see, such as GetStatus after ApplyComplete. After a
+  failed TransferComplete or VerifyComplete, send CancelUpdateComponent (shall);
+  after a failed ApplyComplete, the FD stays in APPLY.
+- **T5-8 APPLY after ApplyComplete.** Flag a cancel when GetStatus still reports
+  APPLY with success; accept it or retry GetStatus within the timer.
+- **T5-9 Results (Tables 35 to 37).** ApplyResult 0x00 and 0x01 succeed; after
+  0x01, use ComponentActivationMethodsModification. ApplyResult 0x0B: the FD
+  requests CancelUpdate and a new transfer; restart, or fail with a message that
+  a new transfer is needed. Flag a result value without a specific message or a
+  named catch-all (pldm). Do not flag a vendor value (TransferResult 0x70 to
+  0x8F, VerifyResult 0x90 to 0xAF, ApplyResult 0xB0 to 0xCF) with its own
+  message or a vendor-defined message that shows the value.
+- **T5-10 ActivateFirmware (12.11).** Flag ActivateFirmware with no applied
+  component, and a missing ActivateFirmware when one was applied. Flag a
+  self-contained request when no applied component supports it (it must be
+  False) or the update did not ask for it (Immediate apply time or the package
+  activation method; pldm), and ACTIVATION_NOT_REQUIRED handled as a failure.
+  INCOMPLETE_UPDATE and SELF_CONTAINED_ACTIVATION_NOT_PERMITTED leave the FD in
+  READY XFER. Flag a missing GetStatus response during a self-contained
+  activation, before the estimate, handled as a failure. IDLE with AuxState 4
+  means the activation failed.
+- **T5-11 Cancel (12.13, 12.14).** Flag CancelUpdateComponent in a known state
+  other than DOWNLOAD, VERIFY or APPLY. CancelUpdate is defined in LEARN
+  COMPONENTS, READY XFER, DOWNLOAD, VERIFY and APPLY, not in ACTIVATE (Table
+  15); NOT_IN_UPDATE_MODE in reply to it means the FD has already left update
+  mode. The spec strongly recommends canceling only when the update cannot
+  continue (should).
+- **T5-12 Early end (7.4).** Flag an early end after RequestUpdate succeeds
+  without CancelUpdate while the FD can be in LEARN COMPONENTS, READY XFER,
+  DOWNLOAD, VERIFY or APPLY: an FD or package timeout, a transfer, verify or
+  apply failure that ends the update, an ActivateFirmware error or missing
+  response, an Activation Delete. The spec allows the cancel (may); pldm
+  requires it, because the FD otherwise stays in update mode until FD_T1
+  expires, and the next RequestUpdate can get ALREADY_IN_UPDATE_MODE. No
+  CancelUpdate is needed after ActivateFirmware succeeds or after the FD reports
+  IDLE, such as AuxState 4.
+- **T5-13 Matching (8.1, 8.2).** Select the first device ID record (pldm; 8.1
+  says the UA can), in package order, whose descriptors all match; extra device
+  descriptors and one matching value of several still match. Flag a device
+  failed because a later record also matches; log and skip that record.
+
+### Conformance table
+
+"UA replies" marks a command that the FD sends. The codes add to the PLDM base
+codes and any OEM codes (T5-0).
+
+| Command                                                         | Sent by | FD state                                              | Completion codes                                                                                                                   | Timers                     | Section      |
+| --------------------------------------------------------------- | ------- | ----------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- | -------------------------- | ------------ |
+| RequestUpdate, RequestDownstreamDeviceUpdate                    | UA      | IDLE                                                  | ALREADY_IN_UPDATE_MODE, UNABLE_TO_INITIATE_UPDATE, RETRY_REQUEST_UPDATE                                                            | UA_T4, UA_T5, UAFD_T1      | 12.1, 12.17  |
+| GetPackageData                                                  | FD      | LEARN COMPONENTS                                      | UA replies COMMAND_NOT_EXPECTED, NO_PACKAGE_DATA, INVALID_TRANSFER_HANDLE, INVALID_TRANSFER_OPERATION_FLAG                         | UA_T5                      | 12.2         |
+| PassComponentTable                                              | UA      | LEARN COMPONENTS                                      | NOT_IN_UPDATE_MODE, INVALID_STATE_FOR_COMMAND, PACKAGE_DATA_ERROR                                                                  | FD_T1                      | 12.4         |
+| UpdateComponent                                                 | UA      | READY XFER                                            | NOT_IN_UPDATE_MODE, INVALID_STATE_FOR_COMMAND                                                                                      | Estimated time, then UA_T2 | 12.5         |
+| RequestFirmwareData                                             | FD      | DOWNLOAD                                              | UA replies INVALID_TRANSFER_LENGTH, DATA_OUT_OF_RANGE, COMMAND_NOT_EXPECTED, RETRY_REQUEST_FW_DATA, CANCEL_PENDING                 | UA_T2                      | 12.6         |
+| TransferComplete                                                | FD      | DOWNLOAD                                              | UA replies COMMAND_NOT_EXPECTED                                                                                                    | UA_T2, then UA_T6 or UA_T3 | 12.7         |
+| VerifyComplete                                                  | FD      | VERIFY                                                | UA replies COMMAND_NOT_EXPECTED                                                                                                    | UA_T6 or UA_T3             | 12.8         |
+| ApplyComplete                                                   | FD      | APPLY                                                 | UA replies COMMAND_NOT_EXPECTED                                                                                                    | UA_T6 or UA_T3             | 12.9         |
+| ActivateFirmware                                                | UA      | READY XFER                                            | NOT_IN_UPDATE_MODE, INVALID_STATE_FOR_COMMAND, INCOMPLETE_UPDATE, ACTIVATION_NOT_REQUIRED, SELF_CONTAINED_ACTIVATION_NOT_PERMITTED | Estimated time             | 12.11        |
+| GetStatus                                                       | UA      | Any                                                   | None                                                                                                                               | UA_T3                      | 12.12        |
+| CancelUpdateComponent                                           | UA      | DOWNLOAD, VERIFY, APPLY                               | NOT_IN_UPDATE_MODE, BUSY_IN_BACKGROUND, INVALID_STATE_FOR_COMMAND                                                                  | UA_T1, UAFD_T1             | 12.13        |
+| CancelUpdate                                                    | UA      | LEARN COMPONENTS, READY XFER, DOWNLOAD, VERIFY, APPLY | NOT_IN_UPDATE_MODE, BUSY_IN_BACKGROUND                                                                                             | UA_T1, UAFD_T1             | 12.14        |
+| ActivatePendingComponentImageSet, ActivatePendingComponentImage | UA      | IDLE                                                  | INVALID_STATE_FOR_COMMAND, ACTIVATION_NOT_REQUIRED, ACTIVATE_PENDING_IMAGE_NOT_PERMITTED                                           | Estimated time             | 12.15, 12.16 |
+
 ## Final state and messages (FW-MS)
 
 - **FW-MS1 One final state.** Flag code other than the final publish (after the
