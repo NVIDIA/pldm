@@ -104,3 +104,113 @@ apply to other programs, such as pldmtool.
   caller does not already guarantee it.
 - **RQ9 Optional commands.** Flag a probe that does not tell
   `PLDM_ERROR_UNSUPPORTED_PLDM_CMD` from a transport failure.
+
+## MCTP endpoint discovery (DI)
+
+- **DI1 Both managers.** Flag a discovery change that does not state its effect
+  on both the firmware update and platform managers.
+- **DI2 Every path.** Flag a check, such as the empty UUID check, missing from
+  one path: startup scan, `InterfacesAdded`, mctpreactor `configured_by`,
+  removal. Prefer one shared path.
+- **DI3 Cases.** Flag a discovery change that does not state what happens on
+  Degraded to Available, with several EIDs per UUID, and when the same flow
+  starts twice at once.
+- **DI4 Signal payload.** Flag a D-Bus call for a property in the payload, a
+  `Get` per property instead of one `GetAll`, an ObjectMapper lookup, and an
+  `InterfacesRemoved` handler that ignores the payload and cache. An unknown
+  `Connectivity` means not available.
+- **DI5 Startup scan.** Flag a failed startup scan without a bounded-backoff
+  retry on a timer (not a sleep on the event loop), and an empty or partial
+  endpoint list handed on as complete. This retry is not a finding under EV4 or
+  SC4.
+- **DI6 Removal.** Flag an endpoint dropped for good after a transient failure,
+  removal that misses a consumer, per-EID caches not erased, and rebuilt per-EID
+  data (refresh, configuration change, EID reuse) without erasing the old entry
+  first, also when the new result is empty.
+- **DI7 Re-discovery.** Flag re-discovery that creates D-Bus objects again
+  instead of updating them.
+
+## Platform configuration (PC)
+
+- **PC1 Run-time data.** Flag a new build option, `#ifdef`, platform or machine
+  name, or hardcoded name, kind or ID table for platform differences; read
+  entity-manager (EM) at run time. Do not flag a feature switch whose default
+  keeps today's behavior.
+- **PC2 Porting MRs.** Flag a porting or EM-configuration MR that changes
+  platforms without its new record, does not list each behavior change with its
+  diff, or adds a default for all platforms without an opt-in.
+- **PC3 EM records.** Flag a new or changed EM record without its schema or
+  invalid-record behavior, and a new property missing from the example
+  configuration and the configuration document in the same MR.
+- **PC4 Read EM once.** Flag EM reads per lookup and derived data built per EID;
+  read once, cache and update from signals.
+- **PC5 Parsing.** Flag a malformed or partial entry used instead of rejected, a
+  number without a range check (an EID is 8-bit), "invalid" logged as "absent",
+  and a name compared with a path. EM publishes numeric strings as integers.
+
+## Ownership and scope (SC)
+
+- **SC1 Real trigger.** Flag a new check, guard, retry or catch without a
+  reachable trigger; device, D-Bus and configuration data are always triggers.
+  Flag removed defensive code that guards against a failure seen before, and do
+  not ask to remove such code.
+- **SC2 Removed behavior.** Flag removed, reverted or reordered behavior without
+  where it went or why no flow needs it; check the history for why it was added.
+- **SC3 Similar places.** Flag a fix that does not fix and list the similar
+  places, such as other T5 completion commands, discovery paths or messages.
+- **SC4 Slow services.** Flag retries around an unresponsive D-Bus service; fix
+  the service and make the call async.
+- **SC5 Reuse.** Flag parallel copies of maps, helpers or constants, a
+  non-trivial block written twice, and hand-rolled standard library or Boost
+  code.
+- **SC6 Leftovers.** Flag code, includes and tests left unused, and missing
+  includes.
+- **SC7 Parsing apart.** Flag configuration or EM parsing inside the update or
+  discovery flow.
+- **SC8 Build options.** Flag error or Redfish paths that break with a build
+  option that a shipped platform turns off.
+- **SC9 Type 2 and Type 5.** Flag a commit that mixes them; each needs its
+  owner's approval.
+- **SC10 Coverage MRs.** Flag production changes made only for tests, tests that
+  bypass the production caller, and fixes that the commit message does not call
+  out. Do not flag a test seam that uses the injection pattern of the repository
+  with no behavior change.
+- **SC11 NVIDIA code.** Flag NVIDIA-only codes or messages outside the OEM
+  option, new NVIDIA-only logic outside `nvidia_` files, unused NVIDIA
+  dependencies in files shared with upstream, and fixes to shared code that do
+  not go upstream.
+
+## Naming, comments and logs (NL)
+
+- **NL1 Names.** Flag vague names (temp, terminal), a bare "inventory" (say
+  firmware or device), two terms for one concept, raw types in shared structures
+  without an alias in the common types header, and plain types not passed by
+  value.
+- **NL2 Comments.** Comments state the current invariant. Flag comments that
+  repeat the code or describe previous behavior, bug IDs or Jira keys (pldm is
+  public; they go in the commit message), new declarations without the Doxygen
+  tags that their neighbors have, and work-in-progress notes in documents or
+  build files. Doxygen states what the code cannot show, such as a no-match
+  return value or the meaning of each bool.
+- **NL3 Logs.** Flag unexpected paths that do not log the state, failed async
+  D-Bus calls without an error log, error logs per request, poll or chunk for
+  expected conditions, a failure logged twice, a lost retry error, and lines
+  unlike the file (a readable sentence, lg2 fields, a completion code by name
+  and value).
+- **NL4 Transport-error messages.** For code that raises, or decides whether to
+  raise, a firmware update Redfish message for an MCTP transport error: flag a
+  firmware update command that fails on a transport error after its last retry
+  with no transport-error message (unless the device already reported errors
+  through the DeviceStatus service) or with more than one; the outcome message
+  of the update is separate. Flag severity Critical for a device that is not in
+  Targets or pre-update validation, or on a path where the update continues, and
+  no unit test that asserts the message ID and the severity.
+
+## Tests (TS)
+
+- **TS1 Failing test.** Flag a behavior fix without a unit test that fails
+  before the change.
+- **TS2 Real coverage.** Flag a test of a one-line helper claimed as coverage of
+  its callers.
+- **TS3 Coverage kept.** Flag lower coverage when tests are replaced or removed,
+  and a timing race without a deterministic test.
