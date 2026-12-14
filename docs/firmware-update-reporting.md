@@ -48,7 +48,10 @@ acceptance rule is introduced.
   unchanged and are a separate mechanism.
 - #185-187: nonzero PassComponentTable component responses remain advisory
   and the existing state machine continues. Their registry severity is OK,
-  and the message explicitly says the update continues.
+  and the message explicitly says the update continues. The identical-image
+  responses (0x01 and 0x0A) are not reported: every device returns them on a
+  same-version update, and UpdateComponent reports the component if the
+  device declines it.
 - #27/#31: the same 0x8A result is reported generically. This change does not
   infer whether background copy, rate limiting or another prerequisite is
   responsible.

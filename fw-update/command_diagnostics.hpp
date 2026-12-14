@@ -246,7 +246,15 @@ inline CommandDiagnostic componentResponse(
     result.component = component;
     result.packageVersion = packageVersion;
     result.reason = std::format("0x{:02X}", code);
-    if (advisory && code == PLDM_CRC_COMP_NOT_SUPPORTED)
+    if (advisory && (code == PLDM_CRC_COMP_COMPARISON_STAMP_IDENTICAL ||
+                     code == PLDM_CRC_COMP_VER_STR_IDENTICAL))
+    {
+        // The device already runs this image, as on every same-version
+        // update. UpdateComponent reports the component if the device
+        // declines it.
+        result.message.reset();
+    }
+    else if (advisory && code == PLDM_CRC_COMP_NOT_SUPPORTED)
     {
         result.message = M::componentImageNotSupported;
     }

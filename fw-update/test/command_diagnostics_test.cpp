@@ -174,7 +174,13 @@ TEST(CommandDiagnostics, ComponentResponsesUseSharedDefinitions)
         const auto diagnostic =
             componentResponse(PLDM_PASS_COMPONENT_TABLE, "D", "C", "1.0",
                               static_cast<uint8_t>(code));
-        if (code == PLDM_CRC_COMP_NOT_SUPPORTED)
+        if (code == PLDM_CRC_COMP_COMPARISON_STAMP_IDENTICAL ||
+            code == PLDM_CRC_COMP_VER_STR_IDENTICAL)
+        {
+            // The device already runs this image: nothing to report.
+            EXPECT_FALSE(diagnostic.message) << "code " << code;
+        }
+        else if (code == PLDM_CRC_COMP_NOT_SUPPORTED)
         {
             expectDiagnostic(diagnostic, M::componentImageNotSupported,
                              "NvidiaUpdate.1.4.ComponentImageNotSupported",

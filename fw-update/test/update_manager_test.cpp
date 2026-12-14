@@ -4089,6 +4089,29 @@ TEST_F(UpdateManagerTest, passComponentTableResponsesRemainInformational)
     }
 }
 
+TEST_F(UpdateManagerTest, passComponentTableIdenticalImageIsNotReported)
+{
+    UpdateManager updateManager(event, reqHandler, instanceIdDb, descriptorMap,
+                                componentInfoMap, componentNameMap, true,
+                                nullptr);
+    ASSERT_EQ(processPackageStream(updateManager, "./test_pkg"), 0);
+    const auto& record = updateManager.parser->getFwDeviceIDRecords().front();
+    auto& connection =
+        pldm::utils::RecordingAsioConnectionProvider::getAsioConnection();
+    // A same-version update gets this answer from every device. It is not a
+    // failure, and UpdateComponent reports the component if the device
+    // declines it.
+    for (const auto code : {PLDM_CRC_COMP_COMPARISON_STAMP_IDENTICAL,
+                            PLDM_CRC_COMP_VER_STR_IDENTICAL})
+    {
+        SCOPED_TRACE(static_cast<unsigned>(code));
+        connection->reset();
+        updateManager.createPassComponentTableResponseMessage(
+            7, record, 0, code);
+        EXPECT_TRUE(connection->loggingCalls.empty());
+    }
+}
+
 TEST_F(UpdateManagerTest, componentTableDeviceNameUsesEntityManagerTarget)
 {
     UpdateManager updateManager(event, reqHandler, instanceIdDb, descriptorMap,
