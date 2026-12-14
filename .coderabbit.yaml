@@ -2,13 +2,17 @@
 #
 # Shared OpenBMC review rules live in dgx/bmc/coderabbit and are pulled in
 # via inheritance. Only rules unique to pldm belong in this file.
+#
+# A local path_instructions entry replaces the inherited entry that has the
+# same path. Keep the pldm C/C++ addenda under a path string that differs
+# from the shared "**/*.{cpp,hpp,c,h}" entry, so that both entries apply.
 language: "en-US"
 early_access: false
 inheritance: true
 
 reviews:
     path_instructions:
-        - path: "**/*.{cpp,hpp,c,h}"
+        - path: "**/*.{c,h,cpp,hpp}"
           instructions: |
               ## pldm addenda to the inherited OpenBMC rules
 
@@ -17,6 +21,27 @@ reviews:
               `// SPDX-FileCopyrightText: Copyright OpenBMC Authors`
               Do not flag that holder as incorrect.
 
+              **How the inherited rules apply in pldm**
+              When you cite an inherited rule, give its name as well as its
+              ID.
+              - AP2: pldmd runs every PLDM type in one process. Catching
+                `sdbusplus::exception_t`, `std::system_error` or
+                `std::bad_variant_access` around a D-Bus call or a variant
+                access in a callback, logging it with context and taking a
+                defined fallback is not a finding. The same holds for the
+                top-level catch of detached work that logs the error and
+                fails the job. At the incoming PLDM request boundary, catch,
+                log and reply with an error; do not ask to rethrow.
+              - AP3: `--fw-debug` is an existing pldmd option. A new debug
+                flag is still a finding.
+              - AP4: implementing an interface that phosphor-dbus-interfaces
+                already defines, through its generated server class, is not
+                a finding. Flag only interfaces that phosphor-dbus-interfaces
+                does not define.
+              - AP8 also covers the pldm helpers that make a synchronous
+                D-Bus call. MCTP endpoint discovery runs on the event loop,
+                so start-up and discovery code is not exempt.
+              - AP9: literals in unit-test fixtures are not a finding.
 
 chat:
     auto_reply: true
