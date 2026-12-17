@@ -66,6 +66,7 @@ bool DebugToken::activate()
     }
     catch (const std::exception& e)
     {
+        activationMatches.clear();
         error("Failed to set resource RequestedActivation: OBJPATH={OBJPATH}",
               "OBJPATH", tokenPath, "ERROR", e);
 

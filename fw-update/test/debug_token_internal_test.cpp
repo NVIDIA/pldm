@@ -17,6 +17,8 @@
 
 #include "common/test/mocked_utils.hpp"
 #include "fw-update/activation.hpp"
+#include "fw-update/dbusutil.hpp"
+#include "fw-update/device_updater.hpp"
 #include "fw-update/oem-nvidia/debug_token.hpp"
 #include "fw-update/other_device_update_manager.hpp"
 #include "fw-update/update_manager.hpp"
@@ -1235,3 +1237,175 @@ TEST_F(DebugTokenInternalTest, updateDebugTokenEraseFailureStaysTerminal)
 
     EXPECT_EQ(debugToken.interfaceAddedMatch, nullptr);
 }
+
+class DebugTokenActivationFailureTest :
+    public DebugTokenInternalTest,
+    public testing::WithParamInterface<int>
+{};
+
+TEST_P(DebugTokenActivationFailureTest, activationFailureRemovesCallbacks)
+{
+    testing::NiceMock<MockdBusHandler> dbusHandler;
+    DebugToken token(busMock, &updateManager, dbusHandler);
+    token.tokenPath = "/xyz/openbmc_project/software/other/Debug_Token_Erase";
+    for (const auto* interface :
+         {Server::Activation::interface, Server::ActivationProgress::interface})
+    {
+        token.activationMatches.emplace_back(
+            busMock,
+            sdbusplus::bus::match::rules::propertiesChanged(token.tokenPath,
+                                                            interface),
+            [&token](sdbusplus::message::message& msg) {
+                token.onActivationChangedMsg(msg);
+            });
+    }
+    ASSERT_EQ(token.activationMatches.size(), 2);
+    EXPECT_CALL(dbusHandler, setDbusProperty(testing::_, testing::_))
+        .WillOnce([error = GetParam()](const auto&, const auto&) {
+            throw sdbusplus::exception::SdBusError(error, "Activation failed");
+        });
+
+    EXPECT_FALSE(token.activate());
+    EXPECT_TRUE(token.activationMatches.empty());
+}
+
+TEST_P(DebugTokenActivationFailureTest,
+       eraseFailureContinuesOnceAndIgnoresLateSignals)
+{
+    constexpr mctp_eid_t eid = 48;
+    constexpr uint16_t componentId = 0xFF02;
+    const std::string componentName = "HGX_FW_SXM_SMA_0";
+    const std::string version = "0024.01.0414.0000";
+    FirmwareDeviceIDRecord record{0, {0}, "SMA", {}, {}};
+    ComponentImageInfos images{
+        {10, componentId, 0xFFFFFFFF, 0, 0, 0, 1, version}};
+    std::istringstream package("x");
+    componentNameMap[eid] = {{componentId, componentName}};
+    updateManager.parser =
+        std::make_unique<PackageParser>(1, "test-package", 8, 1);
+    updateManager.parser->componentImageInfos = images;
+    updateManager.totalNumComponentUpdates = 1;
+    updateManager.objPath = "/xyz/openbmc_project/software/token_failure_flow";
+    updateManager.createProgressUpdateTimer();
+    updateManager.otherDeviceUpdateManager =
+        std::make_unique<OtherDeviceUpdateManager>(
+            busMock, &updateManager,
+            std::vector<sdbusplus::message::object_path>{});
+    auto activation = std::make_unique<RecordingActivation>(
+        busMock, updateManager.objPath, &updateManager);
+    auto* activationPtr = activation.get();
+    activationPtr->activation(Server::Activation::Activations::Activating);
+    updateManager.activation = std::move(activation);
+    updateManager.deviceUpdaterMap.emplace(
+        eid, std::make_unique<DeviceUpdater>(
+                 eid, package, record, images, ComponentInfo{},
+                 ComponentIdNameMap{}, 512, &updateManager));
+    auto& device = *updateManager.deviceUpdaterMap.at(eid);
+
+    testing::NiceMock<MockdBusHandler> dbusHandler;
+    const std::string tokenPath =
+        "/xyz/openbmc_project/software/other/Debug_Token_Erase";
+    EXPECT_CALL(dbusHandler,
+                getSubTreePaths(testing::_, testing::_, testing::_))
+        .WillRepeatedly(testing::Return(std::vector<std::string>{tokenPath}));
+    EXPECT_CALL(dbusHandler,
+                getDbusPropertyVariant(testing::_, testing::_, testing::_))
+        .WillRepeatedly([](const char*, const char* property,
+                           const char*) -> pldm::utils::PropertyValue {
+            return std::string(property) == "UUID"
+                       ? std::string(EraseTokenUUID)
+                       : std::string("/tmp/debug-token/erase/na.img");
+        });
+    EXPECT_CALL(dbusHandler, setDbusProperty(testing::_, testing::_))
+        .Times(2)
+        .WillRepeatedly([error = GetParam()](const auto& mapping, const auto&) {
+            if (mapping.propertyName == "RequestedActivation")
+            {
+                throw sdbusplus::exception::SdBusError(error,
+                                                       "Activation failed");
+            }
+        });
+
+    // Use actual bus dispatch: directly calling the callback bypasses cleanup.
+    auto tokenBus = sdbusplus::bus::new_bus();
+    auto providerBus = sdbusplus::bus::new_bus();
+    unsigned delivered = 0;
+    sdbusplus::bus::match_t witness(
+        tokenBus,
+        MatchRules::propertiesChanged(tokenPath, Server::Activation::interface),
+        [&delivered](sdbusplus::message::message&) { ++delivered; });
+    DebugToken token(tokenBus, &updateManager, dbusHandler);
+    auto& connection =
+        pldm::utils::RecordingAsioConnectionProvider::getAsioConnection();
+    connection->reset();
+
+    token.updateDebugToken({}, {}, package);
+
+    EXPECT_TRUE(token.activationMatches.empty());
+    ASSERT_NE(device.pldmRequest, nullptr);
+    ASSERT_EQ(connection->loggingCalls.size(), 2U);
+    EXPECT_EQ(connection->loggingCalls[0].messageId, debugTokenEraseFailed);
+    EXPECT_EQ(connection->loggingCalls[0].severity,
+              "xyz.openbmc_project.Logging.Entry.Level.Critical");
+    EXPECT_EQ(connection->loggingCalls[1].messageId, targetDetermined);
+    EXPECT_EQ(connection->loggingCalls[1].severity,
+              "xyz.openbmc_project.Logging.Entry.Level.Informational");
+    EXPECT_EQ(
+        connection->loggingCalls[1].additionalData.at("REDFISH_MESSAGE_ARGS"),
+        componentName + "," + version);
+
+    auto deliverSignal = [&](Server::Activation::Activations state) {
+        auto signal = providerBus.new_signal(
+            tokenPath.c_str(), "org.freedesktop.DBus.Properties",
+            "PropertiesChanged");
+        signal.append(
+            std::string(Server::Activation::interface),
+            pldm::dbus::PropertyMap{
+                {"Activation",
+                 Server::Activation::convertActivationsToString(state)}},
+            std::vector<std::string>{});
+        signal.signal_send();
+        providerBus.flush();
+        const auto expected = delivered + 1;
+        const auto deadline = steady_clock::now() + seconds(2);
+        while (delivered < expected && steady_clock::now() < deadline)
+        {
+            while (tokenBus.process_discard())
+            {}
+            if (delivered < expected)
+            {
+                tokenBus.wait(10000);
+            }
+        }
+        EXPECT_EQ(delivered, expected);
+        while (tokenBus.process_discard())
+        {}
+    };
+
+    deliverSignal(Server::Activation::Activations::Active);
+    EXPECT_EQ(connection->loggingCalls.size(), 2U);
+    EXPECT_TRUE(updateManager.deviceUpdateCompletionMap.empty());
+    EXPECT_EQ(activationPtr->lastValue,
+              Server::Activation::Activations::Activating);
+
+    // Complete the simulated device once, without running its transport defer.
+    device.pldmRequest.reset();
+    updateManager.updateDeviceCompletion(eid, true, {componentName});
+    ASSERT_EQ(connection->loggingCalls.size(), 3U);
+    EXPECT_EQ(connection->loggingCalls[2].messageId, awaitToActivate);
+    EXPECT_EQ(connection->loggingCalls[2].severity,
+              "xyz.openbmc_project.Logging.Entry.Level.Informational");
+
+    deliverSignal(Server::Activation::Activations::Failed);
+    EXPECT_EQ(connection->loggingCalls.size(), 3U);
+    EXPECT_EQ(device.pldmRequest, nullptr);
+    ASSERT_EQ(updateManager.deviceUpdateCompletionMap.size(), 1U);
+    EXPECT_TRUE(updateManager.deviceUpdateCompletionMap.at(eid));
+    EXPECT_EQ(updateManager.compUpdateCompletedCount, 1U);
+    EXPECT_EQ(activationPtr->lastValue,
+              Server::Activation::Activations::Active);
+    connection->reset();
+}
+
+INSTANTIATE_TEST_SUITE_P(TimeoutAndFailure, DebugTokenActivationFailureTest,
+                         testing::Values(ETIMEDOUT, EIO));
