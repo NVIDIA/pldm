@@ -199,6 +199,12 @@ TEST(EmDevicePolicyComponentRule, hpmCpldIsALatticeComponent)
     EXPECT_EQ(std::vector<std::string>{chassis + "HGX_HPM_SMA_0"},
               other.endpoints);
     EXPECT_EQ("NVIDIA", other.manufacturer);
+
+    // the HPM SMA a C1/C2 BMC owns has the same CPLD
+    auto mgx = componentRule(device("ProcessorModule_SMA_0", "mgx_hpm_sma"), "",
+                             record, 65283);
+    EXPECT_EQ(std::vector<std::string>{component + "CPLD_3"}, mgx.endpoints);
+    EXPECT_EQ("Lattice", mgx.manufacturer);
 }
 
 TEST(EmDevicePolicyInventoryPaths, followTheKind)
@@ -241,14 +247,16 @@ TEST(EmDevicePolicyInventoryPaths, followTheKind)
     EXPECT_FALSE(inventoryPaths(device("HGX_X_0", ""), "HGX_"));
 }
 
-// The GPU and HPM SMAs (kinds gpu_sma and hmc_hpm_sma) have no RoT chassis:
-// they get the AP-SKU on their own chassis and nothing else, as develop's
-// HGX_*_SMA_n_DevInv records (UpdateInventoryPath only) gave them.
+// The GPU and HPM SMAs (kinds gpu_sma, hmc_hpm_sma and mgx_hpm_sma) have no
+// RoT chassis: they get the AP-SKU on their own chassis and nothing else, as
+// develop's HGX_*_SMA_n_DevInv records (UpdateInventoryPath only) and the
+// C1/C2 fw_update_config JSON gave them.
 TEST(EmDevicePolicyInventoryPaths, gpuAndHpmSmasGetTheirOwnChassisOnly)
 {
     for (const auto& [name, kind] :
          {std::pair{"HGX_GPU_SMA_1", "gpu_sma"},
-          std::pair{"HGX_ProcessorModule_SMA_1", "hmc_hpm_sma"}})
+          std::pair{"HGX_ProcessorModule_SMA_1", "hmc_hpm_sma"},
+          std::pair{"ProcessorModule_SMA_0", "mgx_hpm_sma"}})
     {
         auto sma = inventoryPaths(device(name, kind), "HGX_");
         ASSERT_TRUE(sma) << kind;

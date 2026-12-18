@@ -118,7 +118,8 @@ inline ComponentRule componentRule(const Device& dev, const std::string& prefix,
         }
         rule.chassisEndpoint = chassisRoot + dev.name;
     }
-    else if (dev.kind == "hmc_hpm_sma" && id == hpmCpld)
+    else if ((dev.kind == "hmc_hpm_sma" || dev.kind == "mgx_hpm_sma") &&
+             id == hpmCpld)
     {
         rule.endpoints = {componentRoot + prefix + "CPLD_" +
                           std::to_string(dev.instance.value_or(0))};
@@ -175,7 +176,8 @@ struct InventoryPaths
 /** @brief Where pldmd writes the device identity (UUID, SKUs): the RoT
  *         chassis and the update target, by device kind. A device without
  *         a RoT chassis (create path empty) gets its AP-SKU only: a CX9 IO
- *         board, and the GPU and HPM SMAs (gpu_sma, hmc_hpm_sma). An IRoT
+ *         board, and the GPU and HPM SMAs (gpu_sma, hmc_hpm_sma, and
+ *         mgx_hpm_sma, the HPM SMA a C1/C2 BMC owns). An IRoT
  *         gets nothing: nsmd reports and updates its AP-SKU (the shared
  *         bmc_irot profile), and a second writer on the BMC would hide the
  *         writable SKU, because bmcweb reads the SKU on the update target
@@ -207,7 +209,7 @@ inline std::optional<InventoryPaths> inventoryPaths(const Device& dev,
         return std::nullopt;
     }
     if (dev.kind == "cx9_io" || dev.kind == "gpu_sma" ||
-        dev.kind == "hmc_hpm_sma")
+        dev.kind == "hmc_hpm_sma" || dev.kind == "mgx_hpm_sma")
     {
         return InventoryPaths{"", chassis};
     }
