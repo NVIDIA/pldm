@@ -267,6 +267,19 @@ TEST(NstRule, DefinitionFromEntityTypeAndAuxName)
                             "ProcessorModule_0_CPU_0_EnforcedEDPc_0"),
               &tal::nst::cpu::edpc_enforced);
 
+    EXPECT_EQ(definitionFor(PLDM_ENTITY_PROC,
+                            "ProcessorModule_0_CPU_0_EnforcedEDPp_0"),
+              &tal::nst::cpu::edpp_enforced);
+    EXPECT_EQ(definitionFor(PLDM_ENTITY_PROC,
+                            "ProcessorModule_1_CPU_0_ComputeOvertTemp_0"),
+              &tal::nst::cpu::compute_overtemp);
+    EXPECT_EQ(definitionFor(PLDM_ENTITY_PROC,
+                            "ProcessorModule_1_CPU_0_SystemOvertTemp_0"),
+              &tal::nst::cpu::system_overtemp);
+    EXPECT_EQ(definitionFor(PLDM_ENTITY_PROC,
+                            "ProcessorModule_0_CPU_0_CpuFreq_0"),
+              &tal::nst::cpu::frequency);
+
     // Voltage regulator rails: the entity type tells them from the CPU's own
     // power; "Power" on a regulator is not a catalog row.
     EXPECT_EQ(definitionFor(PLDM_ENTITY_POWER_SUPPLY,
@@ -276,8 +289,37 @@ TEST(NstRule, DefinitionFromEntityTypeAndAuxName)
                             "ProcessorModule_0_Vreg_0_SocPower_0"),
               &tal::nst::cpu::soc_rail_power);
     EXPECT_EQ(definitionFor(PLDM_ENTITY_POWER_SUPPLY,
+                            "ProcessorModule_0_Vreg_0_CpuVoltage_0"),
+              &tal::nst::cpu::cpu_rail_voltage);
+    EXPECT_EQ(definitionFor(PLDM_ENTITY_POWER_SUPPLY,
+                            "ProcessorModule_0_Vreg_0_SocVoltage_0"),
+              &tal::nst::cpu::soc_rail_voltage);
+    EXPECT_EQ(definitionFor(PLDM_ENTITY_POWER_SUPPLY,
                             "ProcessorModule_0_Vreg_0_Power_0"),
               nullptr);
+    // A rail quantity is a row only on the regulator, and a quantity of
+    // the CPU only on the CPU: the same auxiliary name under the other
+    // entity type is not streamed.
+    EXPECT_EQ(definitionFor(PLDM_ENTITY_PROC,
+                            "ProcessorModule_0_CPU_0_CpuVoltage_0"),
+              nullptr);
+    EXPECT_EQ(definitionFor(PLDM_ENTITY_PROC,
+                            "ProcessorModule_0_CPU_0_SocVoltage_0"),
+              nullptr);
+    EXPECT_EQ(definitionFor(PLDM_ENTITY_POWER_SUPPLY,
+                            "ProcessorModule_0_Vreg_0_CpuFreq_0"),
+              nullptr);
+    EXPECT_EQ(definitionFor(PLDM_ENTITY_POWER_SUPPLY,
+                            "ProcessorModule_0_Vreg_0_EnforcedEDPp_0"),
+              nullptr);
+    // The catalog rows the six added names stand for: a receiver decodes
+    // by the offset, so each is pinned.
+    EXPECT_EQ(tal::nst::cpu::frequency.idOffset, 11u);
+    EXPECT_EQ(tal::nst::cpu::cpu_rail_voltage.idOffset, 12u);
+    EXPECT_EQ(tal::nst::cpu::soc_rail_voltage.idOffset, 13u);
+    EXPECT_EQ(tal::nst::cpu::compute_overtemp.idOffset, 14u);
+    EXPECT_EQ(tal::nst::cpu::system_overtemp.idOffset, 15u);
+    EXPECT_EQ(tal::nst::cpu::edpp_enforced.idOffset, 16u);
 
     // Not streamed: the hot-swap controller's power (other entity), the
     // set-points and limits that are knobs or Redfish-only, core

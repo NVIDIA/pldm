@@ -352,6 +352,22 @@ if nst_opt.allowed()
         dependencies: nvidia_tal,
     )
         nst_missing = 'the installed nvidia-tal has no participant read-out API (tal::nst::ParticipantReadout, TelemetryAggregator::onNstParticipantChanged); tal.hpp is older'
+    elif not cpp.compiles(
+        '''
+        #include <nst/definitions.hpp>
+        const tal::nst::Definition* rows[] = {
+            &tal::nst::cpu::frequency,
+            &tal::nst::cpu::cpu_rail_voltage,
+            &tal::nst::cpu::soc_rail_voltage,
+            &tal::nst::cpu::compute_overtemp,
+            &tal::nst::cpu::system_overtemp,
+            &tal::nst::cpu::edpp_enforced,
+        };
+        ''',
+        name: 'nvidia-tal catalog has the CPU frequency, rail voltage, over-temperature and EDPp rows',
+        dependencies: nvidia_tal,
+    )
+        nst_missing = 'the catalog of the installed nvidia-tal is older than revision 2026.12.21a (no cpu rows frequency, cpu_rail_voltage, soc_rail_voltage, compute_overtemp, system_overtemp, edpp_enforced)'
     elif not cpp.has_header(
         'com/nvidia/Telemetry/Nst/Device/server.hpp',
         dependencies: phosphor_dbus_interfaces,

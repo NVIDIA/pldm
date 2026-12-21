@@ -90,6 +90,24 @@ const tal::nst::Definition* definitionFor(uint16_t entityType,
             {
                 return &tal::nst::cpu::edpc_enforced;
             }
+            if (aux == "EnforcedEDPp")
+            {
+                return &tal::nst::cpu::edpp_enforced;
+            }
+            // The two over-temperature thresholds the CPU reports as
+            // numeric sensors (the auxiliary names are spelled this way).
+            if (aux == "ComputeOvertTemp")
+            {
+                return &tal::nst::cpu::compute_overtemp;
+            }
+            if (aux == "SystemOvertTemp")
+            {
+                return &tal::nst::cpu::system_overtemp;
+            }
+            if (aux == "CpuFreq")
+            {
+                return &tal::nst::cpu::frequency;
+            }
             return nullptr;
         case PLDM_ENTITY_POWER_SUPPLY: // voltage regulator (pldm's Vreg tag)
             if (aux == "CpuPower")
@@ -99,6 +117,14 @@ const tal::nst::Definition* definitionFor(uint16_t entityType,
             if (aux == "SocPower")
             {
                 return &tal::nst::cpu::soc_rail_power;
+            }
+            if (aux == "CpuVoltage")
+            {
+                return &tal::nst::cpu::cpu_rail_voltage;
+            }
+            if (aux == "SocVoltage")
+            {
+                return &tal::nst::cpu::soc_rail_voltage;
             }
             return nullptr;
         default:
