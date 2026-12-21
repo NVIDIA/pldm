@@ -25,6 +25,7 @@
 #ifdef __clang__
 #pragma clang diagnostic pop
 #endif
+#include "fw-update/activation.hpp"
 #include "fw-update/component_updater.hpp"
 #include "fw-update/dbusutil.hpp"
 #include "fw-update/device_updater.hpp"
@@ -44,6 +45,7 @@
 #include <sdbusplus/test/sdbus_mock.hpp>
 #include <sdeventplus/test/sdevent.hpp>
 
+#include <cerrno>
 #include <filesystem>
 #include <fstream>
 
@@ -120,6 +122,22 @@ int processPackageStream(UpdateManager& updateManager,
     }
 }
 } // namespace
+
+// Counts the device results that reach the update manager.
+class CountingUpdateManager : public UpdateManager
+{
+  public:
+    using UpdateManager::UpdateManager;
+    size_t deviceCompletionCalls = 0;
+    void updateDeviceCompletion(
+        mctp_eid_t eid, bool status,
+        std::vector<std::string> compNames = {}) override
+    {
+        ++deviceCompletionCalls;
+        UpdateManager::updateDeviceCompletion(eid, status,
+                                              std::move(compNames));
+    }
+};
 
 class ComponentUpdaterTest : public testing::Test
 {
@@ -426,7 +444,7 @@ class ComponentUpdaterTest : public testing::Test
     DescriptorMap descriptorMap;
     ComponentInfoMap componentInfoMap;
     ComponentNameMap componentNameMap;
-    UpdateManager updateManager;
+    CountingUpdateManager updateManager;
     DeviceUpdater deviceUpdater;
     ComponentUpdater componentUpdater;
 };
@@ -2144,6 +2162,158 @@ TEST_F(ComponentUpdaterTest,
     runEvent();
     runEvent();
     waitForUpdateCompletionTask();
+}
+
+TEST_F(ComponentUpdaterTest, rejectedComponentFailsDeviceAfterLastComponent)
+{
+    initializeTwoComponentsForFailureReporting();
+    if (updateManager.objPath.empty())
+    {
+        updateManager.objPath = "/xyz/openbmc_project/software/two_components";
+    }
+    updateManager.deviceUpdaterMap.emplace(0x1, nullptr);
+    const auto failed = software::Activation::Activations::Failed;
+    auto [responseBytes, payloadLen] =
+        makeUpdateComponentResp(PLDM_SUCCESS, PLDM_CCR_COMP_CANNOT_BE_UPDATED,
+                                PLDM_CCRC_COMP_COMPARISON_STAMP_LOWER);
+    auto& connection =
+        pldm::utils::RecordingAsioConnectionProvider::getAsioConnection();
+    connection->reset();
+
+    auto rc =
+        stdexec::sync_wait(componentUpdater.processUpdateComponentResponse(
+            0x1, reinterpret_cast<const pldm_msg*>(responseBytes.data()),
+            payloadLen, 0));
+    ASSERT_TRUE(rc.has_value());
+    ASSERT_EQ(connection->loggingCalls.size(), 1U);
+#ifdef OEM_NVIDIA
+    EXPECT_EQ(connection->loggingCalls.front().messageId,
+              "NvidiaUpdate.1.3.ComponentDowngradeRejected");
+#else
+    EXPECT_EQ(connection->loggingCalls.front().messageId,
+              resourceErrorDetected);
+#endif
+    EXPECT_EQ(connection->loggingCalls.front().severity,
+              "xyz.openbmc_project.Logging.Entry.Level.Critical");
+
+    // The device moves on to component 1 and has no result yet.
+    flushReadyEvents();
+    EXPECT_EQ(deviceUpdater.componentIndex, 1U);
+    EXPECT_TRUE(requesterPending());
+    EXPECT_EQ(updateManager.deviceCompletionCalls, 0U);
+    EXPECT_TRUE(!updateManager.activation ||
+                updateManager.activation->activation() != failed);
+
+    // Component 1 and CancelUpdate get no answer.
+    for (int i = 0; i < 16 && requesterPending(); ++i)
+    {
+        expireOutstandingRequests();
+        flushReadyEvents();
+    }
+    ASSERT_FALSE(requesterPending());
+    EXPECT_EQ(updateManager.deviceCompletionCalls, 1U);
+    ASSERT_EQ(updateManager.deviceUpdateCompletionMap.size(), 1U);
+    EXPECT_FALSE(updateManager.deviceUpdateCompletionMap.at(0x1));
+    ASSERT_NE(updateManager.activation, nullptr);
+    EXPECT_EQ(updateManager.activation->activation(), failed);
+    waitForUpdateCompletionTask();
+}
+
+TEST_F(ComponentUpdaterTest, activationTransportErrorAfterRejectedComponent)
+{
+    initializeTwoComponentsForFailureReporting();
+    if (updateManager.objPath.empty())
+    {
+        updateManager.objPath = "/xyz/openbmc_project/software/two_components";
+    }
+    updateManager.deviceUpdaterMap.emplace(0x1, nullptr);
+    const auto failed = software::Activation::Activations::Failed;
+    auto& connection =
+        pldm::utils::RecordingAsioConnectionProvider::getAsioConnection();
+    connection->reset();
+    auto pendingKey = [this]() {
+        for (const auto& [key, value] : reqHandler.handlers)
+        {
+            (void)value;
+            if (!reqHandler.removeRequestContainer.contains(key))
+            {
+                return key;
+            }
+        }
+        return requester::RequestKey{};
+    };
+
+    // Component 0 is rejected.
+    auto [rejected, rejectedLen] =
+        makeUpdateComponentResp(PLDM_SUCCESS, PLDM_CCR_COMP_CANNOT_BE_UPDATED,
+                                PLDM_CCRC_COMP_COMPARISON_STAMP_LOWER);
+    auto rc =
+        stdexec::sync_wait(componentUpdater.processUpdateComponentResponse(
+            0x1, reinterpret_cast<const pldm_msg*>(rejected.data()),
+            rejectedLen, 0));
+    ASSERT_TRUE(rc.has_value());
+    flushReadyEvents();
+    ASSERT_EQ(deviceUpdater.componentIndex, 1U);
+
+    // Component 1 is accepted and then applied.
+    auto key = pendingKey();
+    ASSERT_EQ(key.command, PLDM_UPDATE_COMPONENT);
+    auto [accepted, acceptedLen] =
+        makeUpdateComponentResp(PLDM_SUCCESS, PLDM_CCR_COMP_CAN_BE_UPDATED, 0);
+    reqHandler.handleResponse(
+        key.eid, key.instanceId, key.type, key.command,
+        reinterpret_cast<const pldm_msg*>(accepted.data()), acceptedLen);
+    flushReadyEvents();
+    deviceUpdater.componentUpdaterMap[1].first->updateComponentComplete(
+        ComponentUpdateStatus::UpdateComplete);
+    flushReadyEvents();
+    ASSERT_EQ(pendingKey().command, PLDM_ACTIVATE_FIRMWARE);
+    EXPECT_EQ(updateManager.deviceCompletionCalls, 0U);
+
+    // ActivateFirmware ends with an MCTP transport error.
+    pldm::transport::MctpError transportError{};
+    transportError.direction = MCTP_DIR_TX;
+    transportError.dest_eid = 0x1;
+    transportError.error_code = EHOSTUNREACH;
+    transportError.binding = MCTP_BINDING_UNKNOWN;
+    transportError.msg_type = MCTP_MSG_TYPE_PLDM;
+    transportError.payload_len = 4;
+    transportError.payload[1] = PLDM_FWUP;
+    reqHandler.storeTransportError(transportError);
+    expireOutstandingRequests();
+    flushReadyEvents();
+    EXPECT_EQ(pendingKey().command, PLDM_CANCEL_UPDATE);
+    EXPECT_EQ(updateManager.deviceCompletionCalls, 0U);
+
+    for (int i = 0; i < 16 && requesterPending(); ++i)
+    {
+        expireOutstandingRequests();
+        flushReadyEvents();
+    }
+    ASSERT_FALSE(requesterPending());
+    std::vector<std::pair<std::string, std::string>> logged;
+    for (const auto& call : connection->loggingCalls)
+    {
+        logged.emplace_back(call.messageId, call.severity);
+    }
+    const std::string level = "xyz.openbmc_project.Logging.Entry.Level.";
+    ASSERT_FALSE(logged.empty());
+    EXPECT_EQ(logged.front().second, level + "Critical");
+#ifdef OEM_NVIDIA
+    const std::vector<std::pair<std::string, std::string>> expected{
+        {"NvidiaUpdate.1.3.ComponentDowngradeRejected", level + "Critical"},
+        {"Update.1.0.TransferringToComponent", level + "Informational"},
+        {"NvidiaResourceEvent.1.0.DeviceDriverErrorsDetected",
+         level + "Informational"}};
+    EXPECT_EQ(logged, expected);
+#else
+    EXPECT_EQ(logged.front().first, resourceErrorDetected);
+#endif
+    EXPECT_EQ(updateManager.deviceCompletionCalls, 1U);
+    ASSERT_EQ(updateManager.deviceUpdateCompletionMap.size(), 1U);
+    EXPECT_FALSE(updateManager.deviceUpdateCompletionMap.at(0x1));
+    ASSERT_NE(updateManager.activation, nullptr);
+    EXPECT_EQ(updateManager.activation->activation(), failed);
 }
 
 #ifdef OEM_NVIDIA

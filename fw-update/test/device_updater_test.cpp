@@ -41,6 +41,7 @@
 #include <sdeventplus/test/sdevent.hpp>
 #include <xyz/openbmc_project/Software/ApplyTime/server.hpp>
 
+#include <cerrno>
 #include <cstring>
 #include <fstream>
 
@@ -154,6 +155,30 @@ class DeviceUpdaterTest : public testing::Test
                 !reqHandler.removeRequestContainer.contains(key))
             {
                 reqHandler.instanceIdExpiryCallBack(key);
+            }
+        }
+    }
+
+    // Let the requests on a handler time out, as a silent FD would, until done.
+    template <typename Done>
+    void expireRequestsUntil(requester::Handler<requester::Request>& handler,
+                             Done done)
+    {
+        for (int i = 0; i < 16 && !done(); ++i)
+        {
+            flushReadyEvents();
+            std::vector<requester::RequestKey> pending;
+            for (const auto& [key, value] : handler.handlers)
+            {
+                static_cast<void>(value);
+                if (!handler.removeRequestContainer.contains(key))
+                {
+                    pending.push_back(key);
+                }
+            }
+            for (const auto& key : pending)
+            {
+                handler.instanceIdExpiryCallBack(key);
             }
         }
     }
@@ -1319,6 +1344,217 @@ TEST_F(DeviceUpdaterTest, componentTableResponseUsesItsOwnOffset)
     EXPECT_EQ(updater.componentIndex, 0U);
 }
 
+namespace
+{
+// Records every result a device updater reports. No D-Bus Update object.
+class CompletionRecorder : public UpdateManagerBase
+{
+  public:
+    using UpdateManagerBase::UpdateManagerBase;
+    std::vector<bool> completions;
+    void markComponentUpdateCompleted() override {}
+    software::Activation::Activations activatePackage() override
+    {
+        return software::Activation::Activations::Ready;
+    }
+    void resetActivationState() override {}
+    void updateDeviceCompletion(mctp_eid_t, bool status,
+                                std::vector<std::string> = {}) override
+    {
+        completions.push_back(status);
+    }
+    void createMessageRegistry(
+        mctp_eid_t, const FirmwareDeviceIDRecord&, size_t, const std::string&,
+        const std::string& = {},
+        pldm_firmware_update_commands =
+            static_cast<pldm_firmware_update_commands>(0),
+        uint8_t = 0) override
+    {}
+    void createMessageRegistryResourceErrors(
+        mctp_eid_t, const FirmwareDeviceIDRecord&, size_t, const std::string&,
+        const std::string&, const std::string&, bool = false) override
+    {}
+};
+} // namespace
+
+class DeviceCompletionTest : public DeviceUpdaterTest
+{
+  protected:
+    DeviceCompletionTest() :
+        manager(event, reqHandler, instanceIdDb, true),
+        record(fwDeviceIDRecord), images(compImageInfos)
+    {
+        std::get<ApplicableComponents>(record) = {0, 1};
+        images.push_back(images.front());
+        std::get<static_cast<size_t>(ComponentImageInfoPos::CompIdentifierPos)>(
+            images.back()) = 101;
+    }
+
+    std::unique_ptr<DeviceUpdater> makeUpdater()
+    {
+        auto updater = std::make_unique<DeviceUpdater>(
+            eid, packageBytes.data(), packageBytes.size(), record, images,
+            compInfo, compIdNameInfo, 512, &manager);
+        updater->numComponents = 2;
+        return updater;
+    }
+
+    void addComponentUpdater(DeviceUpdater& updater, size_t index)
+    {
+        updater.componentUpdaterMap.emplace(
+            index,
+            std::make_pair(std::make_unique<ComponentUpdater>(
+                               eid, packageBytes.data(), packageBytes.size(),
+                               record, images, compInfo, compIdNameInfo, 512,
+                               &manager, &updater, index),
+                           false));
+    }
+
+    // Commands of the requests that wait for a response.
+    std::vector<uint8_t> pendingCommands() const
+    {
+        std::vector<uint8_t> commands;
+        for (const auto& [key, value] : reqHandler.handlers)
+        {
+            static_cast<void>(value);
+            if (!reqHandler.removeRequestContainer.contains(key))
+            {
+                commands.push_back(key.command);
+            }
+        }
+        return commands;
+    }
+
+    // Let every request still in flight time out, as an absent FD would.
+    void expireUntilIdle()
+    {
+        for (int i = 0; i < 16; ++i)
+        {
+            flushReadyEvents();
+            if (!requesterPending())
+            {
+                return;
+            }
+            expireOutstandingRequests();
+        }
+    }
+
+    CompletionRecorder manager;
+    FirmwareDeviceIDRecord record;
+    ComponentImageInfos images;
+};
+
+TEST_F(DeviceCompletionTest, failedComponentDoesNotCompleteDeviceEarly)
+{
+    auto updater = makeUpdater();
+    addComponentUpdater(*updater, 0);
+
+    updater->componentUpdaterMap[0].first->updateComponentComplete(
+        ComponentUpdateStatus::UpdateFailed);
+
+    // The second component is in flight, so the device is not finished.
+    EXPECT_EQ(updater->componentIndex, 1U);
+    EXPECT_TRUE(requesterPending());
+    EXPECT_TRUE(manager.completions.empty());
+
+    expireUntilIdle();
+    ASSERT_FALSE(requesterPending());
+    EXPECT_EQ(manager.completions, (std::vector<bool>{false}));
+}
+
+TEST_F(DeviceCompletionTest, failedComponentFailsDeviceAfterActivation)
+{
+    auto updater = makeUpdater();
+    // Component 0 was applied; component 1 is the last one.
+    updater->componentUpdaterMap.emplace(0, std::make_pair(nullptr, true));
+    updater->completedComponentIndices.insert(0);
+    updater->componentIndex = 1;
+    addComponentUpdater(*updater, 1);
+
+    updater->componentUpdaterMap[1].first->updateComponentComplete(
+        ComponentUpdateStatus::UpdateFailed);
+
+    // ActivateFirmware for the applied component is in flight.
+    EXPECT_TRUE(requesterPending());
+    EXPECT_TRUE(manager.completions.empty());
+
+    std::array<uint8_t,
+               sizeof(pldm_msg_hdr) + sizeof(pldm_activate_firmware_resp)>
+        response{};
+    auto result = stdexec::sync_wait(updater->processActivateFirmwareResponse(
+        eid, reinterpret_cast<const pldm_msg*>(response.data()),
+        sizeof(pldm_activate_firmware_resp), 0));
+    ASSERT_TRUE(result.has_value());
+    EXPECT_EQ(std::get<0>(*result), PLDM_SUCCESS);
+    EXPECT_EQ(manager.completions, (std::vector<bool>{false}));
+
+    // The request that is still pending fails later; it must not report again.
+    expireUntilIdle();
+    ASSERT_FALSE(requesterPending());
+    EXPECT_EQ(manager.completions, (std::vector<bool>{false}));
+}
+
+TEST_F(DeviceCompletionTest, activationTransportErrorReportsFailedDevice)
+{
+    auto updater = makeUpdater();
+    // Component 0 was applied; component 1 is the last one and fails.
+    updater->componentUpdaterMap.emplace(0, std::make_pair(nullptr, true));
+    updater->completedComponentIndices.insert(0);
+    updater->componentIndex = 1;
+    addComponentUpdater(*updater, 1);
+    updater->componentUpdaterMap[1].first->updateComponentComplete(
+        ComponentUpdateStatus::UpdateFailed);
+    ASSERT_TRUE(requesterPending());
+    ASSERT_TRUE(manager.completions.empty());
+
+    // ActivateFirmware ends with an MCTP transport error.
+    pldm::transport::MctpError transportError{};
+    transportError.direction = MCTP_DIR_TX;
+    transportError.dest_eid = eid;
+    transportError.error_code = EHOSTUNREACH;
+    transportError.binding = MCTP_BINDING_UNKNOWN;
+    transportError.msg_type = MCTP_MSG_TYPE_PLDM;
+    transportError.payload_len = 4;
+    transportError.payload[1] = PLDM_FWUP;
+    reqHandler.storeTransportError(transportError);
+    expireOutstandingRequests();
+    flushReadyEvents();
+
+    // CancelUpdate goes out before the device reports its result.
+    EXPECT_FALSE(reqHandler.hasTransportError(eid));
+    ASSERT_EQ(pendingCommands(), (std::vector<uint8_t>{PLDM_CANCEL_UPDATE}));
+    EXPECT_TRUE(manager.completions.empty());
+
+    expireUntilIdle();
+    ASSERT_FALSE(requesterPending());
+    EXPECT_EQ(manager.completions, (std::vector<bool>{false}));
+    EXPECT_EQ(updater->deviceUpdaterState.current,
+              DeviceUpdaterSequence::Invalid);
+}
+
+TEST_F(DeviceCompletionTest, requestUpdateErrorReportsDeviceOnce)
+{
+    auto updater = makeUpdater();
+    updater->startFwUpdateFlow();
+    flushReadyEvents();
+    ASSERT_EQ(reqHandler.handlers.size(), 1U);
+    const auto key = reqHandler.handlers.begin()->first;
+    ASSERT_EQ(key.command, PLDM_REQUEST_UPDATE);
+
+    std::array<uint8_t, sizeof(pldm_msg_hdr) + sizeof(pldm_request_update_resp)>
+        response{};
+    response[sizeof(pldm_msg_hdr)] = PLDM_FWUP_ALREADY_IN_UPDATE_MODE;
+    reqHandler.handleResponse(
+        key.eid, key.instanceId, key.type, key.command,
+        reinterpret_cast<const pldm_msg*>(response.data()),
+        sizeof(pldm_request_update_resp));
+    expireUntilIdle();
+
+    ASSERT_FALSE(requesterPending());
+    EXPECT_EQ(manager.completions, (std::vector<bool>{false}));
+    finalizeAsyncHandle(updater->deviceUpdaterHandle);
+}
+
 #ifdef OEM_NVIDIA
 namespace
 {
@@ -1409,6 +1645,7 @@ TEST_F(DeviceUpdaterTest, passComponentTableFailuresReportOneDeviceDiagnostic)
         connection->reset();
         manager.legacyCalls = 0;
         manager.completions = 0;
+        updater.completionReported = false;
         std::array<uint8_t, sizeof(pldm_msg_hdr) +
                                 sizeof(pldm_pass_component_table_resp)>
             response{};
@@ -1668,6 +1905,7 @@ TEST_F(DeviceUpdaterTest, immediateActivationPollCommandFailuresAreDeviceOnly)
     {
         SCOPED_TRACE(test.messageId);
         connection->reset();
+        updater.completionReported = false;
         EXPECT_TRUE(updater.reportImmediateActivationPollFailure(
             false, test.stage, test.rc, "00 05 1B"));
         ASSERT_EQ(connection->loggingCalls.size(), 1U);
@@ -1866,8 +2104,11 @@ TEST_F(DeviceUpdaterTest, activationTimeoutDiagnosticPrecedesDeviceCompletion)
     EXPECT_FALSE(result.has_value());
     const auto key = handler.handlers.begin()->first;
     EXPECT_EQ(key.command, PLDM_ACTIVATE_FIRMWARE);
-    // The send succeeds but the FD never responds: expire this request only.
+    // The send succeeds but the FD never responds.
     handler.instanceIdExpiryCallBack(key);
+    EXPECT_EQ(manager.completions, 0U);
+    // CancelUpdate follows and gets no answer either.
+    expireRequestsUntil(handler, [&result] { return result.has_value(); });
     stdexec::sync_wait(scope.on_empty());
     ASSERT_TRUE(result.has_value());
     EXPECT_EQ(*result, PLDM_ERROR_NOT_READY);
@@ -1958,8 +2199,8 @@ TEST_F(DeviceUpdaterTest, immediateKeepsSelfContainedRequestAfterApplyComplete)
     // The request itself reports nothing more
     EXPECT_TRUE(connection->loggingCalls.empty());
 
-    // The device never answers: end the request
-    handler.instanceIdExpiryCallBack(handler.handlers.begin()->first);
+    // The device never answers: end the request and the CancelUpdate after it
+    expireRequestsUntil(handler, [&result] { return result.has_value(); });
     stdexec::sync_wait(scope.on_empty());
     connection->reset();
 }

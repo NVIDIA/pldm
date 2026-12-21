@@ -646,6 +646,23 @@ class DeviceUpdater
      */
     exec::task<int> cancelUpdateAfterTimeout();
 
+    /** @brief Report this device's update result to the update manager.
+     *
+     *  Only the first call reports, so each device update reports once. A
+     *  true status carries the names of the components updated successfully.
+     *
+     *  @param[in] status - false when the device-level flow failed; the
+     *                      reported result is also false when a component
+     *                      update failed
+     */
+    void reportCompletion(bool status);
+
+    /** @brief Set when a component update of this device failed */
+    bool componentUpdateFailed = false;
+
+    /** @brief Set once the result was reported to the update manager */
+    bool completionReported = false;
+
     /** @brief List of components successfully updated */
     std::vector<ComponentName> successCompNames;
 

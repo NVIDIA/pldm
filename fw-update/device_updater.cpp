@@ -81,6 +81,18 @@ void DeviceUpdater::deviceUpdaterHandler()
                         stdexec::then([&](int rc) { rcOpt.emplace(rc); })));
 }
 
+void DeviceUpdater::reportCompletion(bool status)
+{
+    if (completionReported)
+    {
+        return;
+    }
+    completionReported = true;
+    updateManager->updateDeviceCompletion(
+        eid, status && !componentUpdateFailed,
+        status ? successCompNames : std::vector<ComponentName>{});
+}
+
 exec::task<int> DeviceUpdater::startDeviceUpdate()
 {
     const auto& applicableComponents =
@@ -93,7 +105,7 @@ exec::task<int> DeviceUpdater::startDeviceUpdate()
         if (rc)
         {
             error("Error while sending RequestDownstreamDeviceUpdate.");
-            updateManager->updateDeviceCompletion(eid, false);
+            reportCompletion(false);
             co_return PLDM_ERROR;
         }
     }
@@ -103,7 +115,7 @@ exec::task<int> DeviceUpdater::startDeviceUpdate()
         if (rc)
         {
             error("Error while sending RequestUpdate.");
-            updateManager->updateDeviceCompletion(eid, false);
+            reportCompletion(false);
             co_return PLDM_ERROR;
         }
     }
@@ -118,7 +130,7 @@ exec::task<int> DeviceUpdater::startDeviceUpdate()
             {
                 error("Error while sending CancelUpdate.");
             }
-            updateManager->updateDeviceCompletion(eid, false);
+            reportCompletion(false);
             co_return PLDM_ERROR;
         }
     }
@@ -365,7 +377,7 @@ exec::task<int> DeviceUpdater::processRequestUpdateResponse(
                 "Failed to decode request update response for endpoint ID '{EID}', "
                 "response code '{RC}'",
                 "EID", eid, "RC", rc);
-            updateManager->updateDeviceCompletion(eid, false);
+            reportCompletion(false);
             deviceUpdaterState.set(DeviceUpdaterSequence::Invalid);
         }
         co_return PLDM_ERROR_INVALID_DATA;
@@ -398,7 +410,7 @@ exec::task<int> DeviceUpdater::processRequestUpdateResponse(
         error("Failure in request update response for endpoint ID '{EID}', "
               "completion code '{CC}'",
               "EID", eid, "CC", completionCode);
-        updateManager->updateDeviceCompletion(eid, false);
+        reportCompletion(false);
         deviceUpdaterState.set(DeviceUpdaterSequence::Invalid);
         co_return PLDM_ERROR;
     }
@@ -758,7 +770,7 @@ exec::task<int> DeviceUpdater::processPassCompTableResponse(
                 "Failed to decode pass component table response for endpoint ID "
                 "'{EID}', response code '{RC}'",
                 "EID", eid, "RC", rc);
-            updateManager->updateDeviceCompletion(eid, false);
+            reportCompletion(false);
             deviceUpdaterState.set(DeviceUpdaterSequence::Invalid);
         }
         co_return PLDM_ERROR_INVALID_DATA;
@@ -794,7 +806,7 @@ exec::task<int> DeviceUpdater::processPassCompTableResponse(
                     oemMessageError, oemResolution);
             }
         }
-        updateManager->updateDeviceCompletion(eid, false);
+        reportCompletion(false);
         deviceUpdaterState.set(DeviceUpdaterSequence::Invalid);
         co_return PLDM_ERROR;
     }
@@ -979,6 +991,7 @@ exec::task<int> DeviceUpdater::sendActivateFirmwareRequest(uint8_t retryCount)
         error(
             "Error while sending mctp request for ActivateFirmware. EID={EID}",
             "EID", eid);
+        // Publish the cause before completion can finalize the task.
         if (rc == PLDM_REQUESTER_MCTP_TRANSPORT_ERROR)
         {
             handleTransportError(updateManager->handler, eid,
@@ -987,12 +1000,13 @@ exec::task<int> DeviceUpdater::sendActivateFirmwareRequest(uint8_t retryCount)
         else
         {
             bool logged = queryDeviceStatusAndLog(eid);
-
-            // Publish the cause before completion can finalize the task.
             reportActivateFirmwareRequestFailure(logged, rc);
-            updateManager->updateDeviceCompletion(eid, false);
-            deviceUpdaterState.set(DeviceUpdaterSequence::Invalid);
         }
+        // End the FD's update mode; it would otherwise last until FD_T1. The
+        // sender logs a failed cancel.
+        co_await sendCancelUpdateRequest();
+        reportCompletion(false);
+        deviceUpdaterState.set(DeviceUpdaterSequence::Invalid);
         co_return rc;
     }
     rc = co_await processActivateFirmwareResponse(eid, response, respMsgLen,
@@ -1053,7 +1067,7 @@ exec::task<int> DeviceUpdater::processActivateFirmwareResponse(
             error("Failed to decode activate firmware response for endpoint ID "
                   "'{EID}', response code '{RC}'",
                   "EID", eid, "RC", rc);
-            updateManager->updateDeviceCompletion(eid, false);
+            reportCompletion(false);
             deviceUpdaterState.set(DeviceUpdaterSequence::Invalid);
         }
         co_return PLDM_ERROR_INVALID_DATA;
@@ -1101,7 +1115,7 @@ exec::task<int> DeviceUpdater::processActivateFirmwareResponse(
         error("Failed to activate firmware response for endpoint ID '{EID}', "
               "completion code '{CC}'",
               "EID", eid, "CC", completionCode);
-        updateManager->updateDeviceCompletion(eid, false);
+        reportCompletion(false);
         deviceUpdaterState.set(DeviceUpdaterSequence::Invalid);
         co_return PLDM_ERROR;
     }
@@ -1160,8 +1174,7 @@ exec::task<int> DeviceUpdater::processActivateFirmwareResponse(
 
                 co_await refreshInventoryAfterActivation();
 
-                updateManager->updateDeviceCompletion(eid, true,
-                                                      successCompNames);
+                reportCompletion(true);
 
                 deviceUpdaterState.nextState(deviceUpdaterState.current,
                                              componentIndex, numComponents);
@@ -1188,7 +1201,7 @@ exec::task<int> DeviceUpdater::processActivateFirmwareResponse(
             }
         }
 
-        updateManager->updateDeviceCompletion(eid, true, successCompNames);
+        reportCompletion(true);
         deviceUpdaterState.nextState(deviceUpdaterState.current, componentIndex,
                                      numComponents);
     }
@@ -1222,6 +1235,10 @@ exec::task<int> DeviceUpdater::updateComponentCompletion(
     else
     {
         componentUpdaterMap[compIndex].second = false;
+    }
+    if (compStatus == ComponentUpdateStatus::UpdateFailed)
+    {
+        componentUpdateFailed = true;
     }
     const auto& applicableComponents =
         std::get<ApplicableComponents>(fwDeviceIDRecord);
@@ -1270,17 +1287,10 @@ exec::task<int> DeviceUpdater::updateComponentCompletion(
     if (rc)
     {
         error("Error while sending CancelUpdate.");
-        updateManager->updateDeviceCompletion(eid, false);
+        reportCompletion(false);
         co_return PLDM_ERROR;
     }
-    if (compStatus != ComponentUpdateStatus::UpdateFailed)
-    {
-        updateManager->updateDeviceCompletion(eid, true);
-    }
-    else
-    {
-        updateManager->updateDeviceCompletion(eid, false);
-    }
+    reportCompletion(true);
     co_return PLDM_SUCCESS;
 }
 
@@ -1306,7 +1316,7 @@ exec::task<int> DeviceUpdater::sendCancelUpdateRequest()
         error("encode_cancel_update_req failed, EID={EID}, RC={RC}", "EID", eid,
               "RC", rc);
         deviceUpdaterState.set(DeviceUpdaterSequence::Invalid);
-        updateManager->updateDeviceCompletion(eid, false);
+        reportCompletion(false);
         co_return rc;
     }
 
@@ -1558,7 +1568,7 @@ exec::task<void> DeviceUpdater::waitForSelfContainedActivation(
                                                      compIndex, activateFailed);
             }
 
-            updateManager->updateDeviceCompletion(eid, false);
+            reportCompletion(false);
             deviceUpdaterState.set(DeviceUpdaterSequence::Invalid);
             co_return;
         }
@@ -1587,7 +1597,7 @@ exec::task<void> DeviceUpdater::waitForSelfContainedActivation(
 
             co_await refreshInventoryAfterActivation();
 
-            updateManager->updateDeviceCompletion(eid, true, successCompNames);
+            reportCompletion(true);
             deviceUpdaterState.nextState(deviceUpdaterState.current,
                                          componentIndex, numComponents);
             co_return;
@@ -1614,7 +1624,7 @@ exec::task<void> DeviceUpdater::waitForSelfContainedActivation(
                 }
             }
 
-            updateManager->updateDeviceCompletion(eid, false);
+            reportCompletion(false);
             deviceUpdaterState.set(DeviceUpdaterSequence::Invalid);
             co_return;
         }
@@ -1640,7 +1650,7 @@ exec::task<void> DeviceUpdater::waitForSelfContainedActivation(
     }
 #endif
 
-    updateManager->updateDeviceCompletion(eid, false);
+    reportCompletion(false);
     deviceUpdaterState.set(DeviceUpdaterSequence::Invalid);
 }
 
@@ -1663,7 +1673,7 @@ void DeviceUpdater::completeImmediateActivationFailure(
     }
 #endif
 
-    updateManager->updateDeviceCompletion(eid, false);
+    reportCompletion(false);
     deviceUpdaterState.set(DeviceUpdaterSequence::Invalid);
 }
 
@@ -1929,7 +1939,7 @@ exec::task<int> DeviceUpdater::cancelUpdateAfterTimeout()
     }
 
     deviceUpdaterState.set(DeviceUpdaterSequence::Invalid);
-    updateManager->updateDeviceCompletion(eid, false);
+    reportCompletion(false);
 
     co_return rc;
 }
