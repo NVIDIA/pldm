@@ -1330,9 +1330,12 @@ TEST_P(DebugTokenActivationFailureTest,
     auto tokenBus = sdbusplus::bus::new_bus();
     auto providerBus = sdbusplus::bus::new_bus();
     unsigned delivered = 0;
+    // Count only this test's provider, even when the bus is shared.
     sdbusplus::bus::match_t witness(
         tokenBus,
-        MatchRules::propertiesChanged(tokenPath, Server::Activation::interface),
+        MatchRules::propertiesChanged(tokenPath,
+                                      Server::Activation::interface) +
+            MatchRules::sender(providerBus.get_unique_name()),
         [&delivered](sdbusplus::message::message&) { ++delivered; });
     DebugToken token(tokenBus, &updateManager, dbusHandler);
     auto& connection =
