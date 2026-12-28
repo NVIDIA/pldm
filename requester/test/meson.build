@@ -24,6 +24,7 @@ requester_test_sources = [
     '../../fw-update/package_parser.cpp',
     '../../fw-update/component_updater.cpp',
     '../../fw-update/device_updater.cpp',
+    '../../fw-update/em_config.cpp',
     '../../fw-update/update_manager.cpp',
     '../../fw-update/update.cpp',
     '../../fw-update/config.cpp',

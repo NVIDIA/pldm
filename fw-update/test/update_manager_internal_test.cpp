@@ -21,16 +21,30 @@
 #include "common/mmap_stream.hpp"
 #include "common/types.hpp"
 #include "common/utils.hpp"
+#ifdef __clang__
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wkeyword-macro"
+#endif
+#define private public
+#ifdef __clang__
+#pragma clang diagnostic pop
+#endif
+#include "fw-update/update_manager.hpp"
+#undef private
 #include "fw-update/activation.hpp"
 #include "fw-update/config.hpp"
+#include "fw-update/em_config.hpp"
 #include "fw-update/error_handling.hpp"
 #include "fw-update/package_parser.hpp"
 #include "fw-update/package_signature.hpp"
-#include "fw-update/update_manager.hpp"
+#include "requester/handler.hpp"
+#include "test/test_instance_id.hpp"
 
 #include <sdbusplus/exception.hpp>
 
+#include <fstream>
 #include <map>
+#include <memory>
 #include <optional>
 #include <set>
 #include <string>
@@ -147,6 +161,20 @@ class UpdateManagerTestDBusHandler : public DBusHandler
 
 } // namespace pldm::utils
 
+namespace pldm::fw_update::em_config
+{
+
+/** @brief What update_manager.cpp gets for fetchExcludedInventory(), which
+ *         em_config.cpp would read through the real DBusHandler. */
+static ExcludedInventoryPaths testExcludedInventory;
+
+static std::optional<ExcludedInventoryPaths> fetchTestExcludedInventory()
+{
+    return testExcludedInventory;
+}
+
+} // namespace pldm::fw_update::em_config
+
 #ifdef __clang__
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wkeyword-macro"
@@ -155,7 +183,9 @@ class UpdateManagerTestDBusHandler : public DBusHandler
 #ifdef __clang__
 #pragma clang diagnostic pop
 #endif
+#define fetchExcludedInventory fetchTestExcludedInventory
 #include "fw-update/update_manager.cpp" // NOLINT(bugprone-suspicious-include)
+#undef fetchExcludedInventory
 #undef DBusHandler
 
 namespace
@@ -425,6 +455,175 @@ TEST_F(UpdateManagerInternalTest, seedRefreshSkipsTopologyDevicesIgnoringPldm)
     EXPECT_EQ(eids, (std::set<mctp_eid_t>{8, 30}));
 }
 #endif
+
+TEST_F(UpdateManagerInternalTest, seedRefreshSkipsExcludedInventory)
+{
+    // Nothing is discovered yet: the exclusion is matched on the config
+    // object itself, by its full path or by its bare name.
+    UpdateManagerTestDBusHandler::setSubtreeResponse(
+        i2cIntf, {{"/inv/MCTP_I2C_DEV_0/CPU_0_I2C", {{"svc", {i2cIntf}}}},
+                  {"/inv/CX_0_Platform/CX_0", {{"svc", {i2cIntf}}}},
+                  {"/inv/i2c0", {{"svc", {i2cIntf}}}}});
+    UpdateManagerTestDBusHandler::setProps(
+        "/inv/MCTP_I2C_DEV_0/CPU_0_I2C", i2cIntf,
+        {{"StaticEndpointID", std::string("103")}});
+    // the pool of an excluded bridge is still seeded
+    UpdateManagerTestDBusHandler::setProps(
+        "/inv/CX_0_Platform/CX_0", i2cIntf,
+        {{"StaticEndpointID", uint64_t{101}},
+         {"BridgePoolStartEID", uint64_t{40}},
+         {"BridgePoolEndEID", uint64_t{41}}});
+    UpdateManagerTestDBusHandler::setProps(
+        "/inv/i2c0", i2cIntf, {{"StaticEndpointID", uint64_t{31}}});
+#ifdef OEM_NVIDIA
+    // the topology device with the EID of an excluded target record
+    pldm::utils::GetSubTreeResponse subtree;
+    publishDevice("/inv/cx0", "CX_0", 101, {{"Medium", std::string("i2c")}},
+                  subtree);
+    UpdateManagerTestDBusHandler::setSubtreeResponse(
+        pldm::em_device::nvDeviceIntf, subtree);
+#endif
+    const pldm::fw_update::ExcludedInventoryPaths excludedInventory{
+        "/inv/MCTP_I2C_DEV_0/CPU_0_I2C", "CX_0"};
+
+    std::set<mctp_eid_t> eids;
+    pldm::fw_update::seedRefreshEidsFromStaticConfig(eids, true,
+                                                     excludedInventory);
+    EXPECT_EQ(eids, (std::set<mctp_eid_t>{31, 40, 41}));
+
+    // the pre-update validation scope leaves them out as well
+    eids.clear();
+    pldm::fw_update::seedRefreshEidsFromStaticConfig(eids, false,
+                                                     excludedInventory);
+    EXPECT_EQ(eids, (std::set<mctp_eid_t>{31}));
+}
+
+/** @brief An UpdateManager that has discovered nothing, on a platform with the
+ *         static EID 103 and a bridge pool with the EID 40. */
+class UndiscoveredEndpointsTest : public UpdateManagerInternalTest
+{
+  protected:
+    void SetUp() override
+    {
+        UpdateManagerInternalTest::SetUp();
+        UpdateManagerTestDBusHandler::setSubtreeResponse(
+            usbIntf, {{"/inv/CPU_0_I2C", {{"svc", {usbIntf}}}},
+                      {"/inv/bridge", {{"svc", {usbIntf}}}}});
+        UpdateManagerTestDBusHandler::setProps(
+            "/inv/CPU_0_I2C", usbIntf, {{"StaticEndpointID", uint64_t{103}}});
+        UpdateManagerTestDBusHandler::setProps(
+            "/inv/bridge", usbIntf,
+            {{"BridgePoolStartEID", uint64_t{40}},
+             {"BridgePoolEndEID", uint64_t{40}}});
+    }
+
+    void TearDown() override
+    {
+        pldm::fw_update::em_config::testExcludedInventory.clear();
+        UpdateManagerInternalTest::TearDown();
+    }
+
+    sdeventplus::Event event = sdeventplus::Event::get_default();
+    TestInstanceIdDb instanceIdDb;
+    pldm::requester::Handler<pldm::requester::Request> reqHandler{
+        nullptr, event, instanceIdDb, false};
+    pldm::fw_update::DescriptorMap descriptorMap;
+    pldm::fw_update::ComponentInfoMap componentInfoMap;
+    pldm::fw_update::ComponentNameMap componentNameMap;
+    const pldm::fw_update::DownstreamDescriptorMap downstreamDescriptorMap;
+    const pldm::fw_update::DownstreamComponentInfoMap
+        downstreamComponentInfoMap;
+    const pldm::fw_update::DownstreamDeviceFwInvNameMap downstreamDeviceNameMap;
+    /** @brief The refreshed EIDs, and whether the update validates first */
+    std::map<mctp_eid_t, bool> refreshed;
+    pldm::fw_update::UpdateManager updateManager{
+        event,
+        reqHandler,
+        instanceIdDb,
+        descriptorMap,
+        componentInfoMap,
+        componentNameMap,
+        true,
+        [this](mctp_eid_t eid, bool, bool validate) -> exec::task<int> {
+            refreshed[eid] = validate;
+            co_return descriptorMap.contains(eid) ? PLDM_SUCCESS : PLDM_ERROR;
+        },
+        pldm::fw_update::emptyExpectedComponentIds,
+        {},
+        {},
+        {},
+        {},
+        downstreamDescriptorMap,
+        downstreamComponentInfoMap,
+        downstreamDeviceNameMap};
+};
+
+TEST_F(UndiscoveredEndpointsTest, updateHonorsTheExclusionList)
+{
+    using Activations = pldm::fw_update::software::Activation::Activations;
+    // EID 1 is discovered, answers, and has an image in the package.
+    descriptorMap[1] = {
+        {PLDM_FWUP_UUID,
+         std::vector<uint8_t>{0x16, 0x20, 0x23, 0xC9, 0x3E, 0xC5, 0x41, 0x15,
+                              0x95, 0xF4, 0x48, 0x70, 0x1D, 0x49, 0xD6, 0x75}}};
+    componentInfoMap[1] = {};
+    std::ifstream file("./test_pkg", std::ios::binary);
+    const std::vector<uint8_t> package{std::istreambuf_iterator<char>(file),
+                                       {}};
+    auto& connection =
+        pldm::utils::RecordingAsioConnectionProvider::getAsioConnection();
+    const auto update = [&] {
+        updateManager.clearActivationInfo();
+        updateManager.objPath = "/xyz/openbmc_project/software/exclusion_test";
+        updateManager.otherDeviceUpdateManager =
+            std::make_unique<pldm::fw_update::OtherDeviceUpdateManager>(
+                pldm::utils::DBusHandler::getBus(), &updateManager,
+                std::vector<sdbusplus::object_path>{});
+        refreshed.clear();
+        connection->reset();
+        EXPECT_TRUE(stdexec::sync_wait(updateManager.processPackageData(
+            package.data(), package.size(), {}, true)));
+    };
+
+    // EID 103 does not answer, so the update is rejected before it starts.
+    update();
+    EXPECT_EQ(refreshed,
+              (std::map<mctp_eid_t, bool>{{1, true}, {40, true}, {103, true}}));
+    EXPECT_TRUE(updateManager.deviceUpdaterMap.empty());
+    ASSERT_EQ(connection->loggingCalls.size(), 1U);
+    EXPECT_EQ(connection->loggingCalls[0].messageId,
+              ::preUpdateValidationFailed);
+    EXPECT_EQ(connection->loggingCalls[0].severity,
+              "xyz.openbmc_project.Logging.Entry.Level.Critical");
+    ASSERT_NE(updateManager.activation, nullptr);
+    EXPECT_EQ(updateManager.activation->activation(), Activations::Failed);
+
+    // Once excluded it is not contacted, and EID 1 is validated and updated.
+    pldm::fw_update::em_config::testExcludedInventory = {"/inv/CPU_0_I2C"};
+    update();
+    EXPECT_EQ(refreshed, (std::map<mctp_eid_t, bool>{{1, true}, {40, true}}));
+    EXPECT_TRUE(connection->loggingCalls.empty());
+    ASSERT_EQ(updateManager.deviceUpdaterMap.size(), 1U);
+    updateManager.updateDeviceCompletion(1, true, {"Device"});
+    ASSERT_EQ(connection->loggingCalls.size(), 1U);
+    EXPECT_EQ(connection->loggingCalls[0].messageId, ::awaitToActivate);
+    EXPECT_EQ(connection->loggingCalls[0].severity,
+              "xyz.openbmc_project.Logging.Entry.Level.Informational");
+    ASSERT_NE(updateManager.activation, nullptr);
+    EXPECT_EQ(updateManager.activation->activation(), Activations::Active);
+    connection->reset();
+}
+
+TEST_F(UndiscoveredEndpointsTest,
+       preUpdateValidationIsNotOfferedForExcludedEndpointsOnly)
+{
+    updateManager.refreshAllowedPreUpdateValidation();
+    EXPECT_TRUE(updateManager.updater->allowedPreUpdateValidation());
+
+    pldm::fw_update::em_config::testExcludedInventory = {"CPU_0_I2C"};
+    updateManager.refreshAllowedPreUpdateValidation();
+    EXPECT_FALSE(updateManager.updater->allowedPreUpdateValidation());
+}
 
 TEST_F(UpdateManagerInternalTest,
        seedRefreshKeepsOnlyEidsMctpdEnumeratedForPldm)

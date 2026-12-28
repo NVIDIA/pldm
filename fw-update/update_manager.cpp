@@ -21,6 +21,7 @@
 #include "common/utils.hpp"
 #include "config.hpp"
 #include "dbusutil.hpp"
+#include "em_config.hpp"
 #include "error_handling.hpp"
 #include "package_parser.hpp"
 #include "package_signature.hpp"
@@ -262,12 +263,16 @@ static std::optional<std::set<mctp_eid_t>> pldmCapableMctpEids()
  *             an unpopulated slot would otherwise read as an unreachable
  *             device, and a configured device that is gone from MCTP still
  *             has to answer there.
+ *  @param[in] excludedInventory - inventory excluded from firmware update.
+ *             An entry it matches is skipped like one that ignores PLDM.
  */
-static void seedRefreshEidsFromStaticConfig(std::set<mctp_eid_t>& refreshEidSet,
-                                            bool includeBridgePools = true)
+static void seedRefreshEidsFromStaticConfig(
+    std::set<mctp_eid_t>& refreshEidSet, bool includeBridgePools = true,
+    const ExcludedInventoryPaths& excludedInventory = {})
 {
-    // EIDs whose MCTP target record ignores PLDM; a topology device with one
-    // of these EIDs is the same endpoint and is skipped as well
+    // EIDs whose MCTP target record ignores PLDM or is excluded from firmware
+    // update; a topology device with one of these EIDs is the same endpoint
+    // and is skipped as well
     [[maybe_unused]] std::set<mctp_eid_t> pldmIgnored;
     const auto pldmCapable = includeBridgePools
                                  ? pldmCapableMctpEids()
@@ -314,11 +319,12 @@ static void seedRefreshEidsFromStaticConfig(std::set<mctp_eid_t>& refreshEidSet,
             if (auto eid = pldm::utils::readOptionalEidProperty(
                     props, "StaticEndpointID"))
             {
-                if (configIgnoresPldm(props))
+                if (configIgnoresPldm(props) ||
+                    em_config::isExcludedPath(excludedInventory, objPath))
                 {
                     pldmIgnored.insert(*eid);
                     info(
-                        "seedRefreshEidsFromStaticConfig: skipping EID {EID} at {PATH}: config ignores PLDM (MCTP message type 1)",
+                        "seedRefreshEidsFromStaticConfig: skipping EID {EID} at {PATH}: config ignores PLDM (MCTP message type 1) or excludes it from firmware update",
                         "EID", *eid, "PATH", objPath);
                 }
                 else
@@ -376,7 +382,7 @@ static void seedRefreshEidsFromStaticConfig(std::set<mctp_eid_t>& refreshEidSet,
             if (pldmIgnored.contains(static_cast<mctp_eid_t>(*dev.eid)))
             {
                 info(
-                    "seedRefreshEidsFromStaticConfig: skipping EID {EID} of {NAME}: config ignores PLDM (MCTP message type 1)",
+                    "seedRefreshEidsFromStaticConfig: skipping EID {EID} of {NAME}: config ignores PLDM (MCTP message type 1) or excludes it from firmware update",
                     "EID", *dev.eid, "NAME", dev.name);
             }
             else if (pldmCapable &&
@@ -606,8 +612,16 @@ void UpdateManager::refreshAllowedPreUpdateValidation()
         auto keys = descriptorMap | std::views::keys;
         scopeEids.insert(keys.begin(), keys.end());
     }
-    seedRefreshEidsFromStaticConfig(scopeEids, false);
-    eraseExcludedEids(scopeEids);
+    // One discovered endpoint is enough, so skip the static configuration
+    // then: this runs for every configuration and endpoint published at boot.
+    if (scopeEids.empty())
+    {
+        seedRefreshEidsFromStaticConfig(
+            scopeEids, false,
+            em_config::fetchExcludedInventory().value_or(
+                ExcludedInventoryPaths{}));
+        eraseExcludedEids(scopeEids);
+    }
     bool allowed = !scopeEids.empty() || (configuredTargetsCallback &&
                                           !configuredTargetsCallback().empty());
     updater->allowedPreUpdateValidation(allowed);
@@ -1229,7 +1243,12 @@ exec::task<void> UpdateManager::processPackageData(
         auto keys = descriptorMap | std::views::keys;
         refreshEidSet.insert(keys.begin(), keys.end());
     }
-    seedRefreshEidsFromStaticConfig(refreshEidSet);
+    // Matched on the static config itself: isEidExcludedCallback cannot tell
+    // for an endpoint that is not discovered. While entity-manager cannot be
+    // read the list is unknown, but then no static EID is seeded either.
+    const auto excludedInventory =
+        em_config::fetchExcludedInventory().value_or(ExcludedInventoryPaths{});
+    seedRefreshEidsFromStaticConfig(refreshEidSet, true, excludedInventory);
     std::vector<mctp_eid_t> refreshEids(refreshEidSet.begin(),
                                         refreshEidSet.end());
 
@@ -1244,7 +1263,7 @@ exec::task<void> UpdateManager::processPackageData(
     {
         auto keys = descriptorMap | std::views::keys;
         gateEidSet.insert(keys.begin(), keys.end());
-        seedRefreshEidsFromStaticConfig(gateEidSet, false);
+        seedRefreshEidsFromStaticConfig(gateEidSet, false, excludedInventory);
         eraseExcludedEids(gateEidSet);
     }
     std::vector<mctp_eid_t> gateEids(gateEidSet.begin(), gateEidSet.end());

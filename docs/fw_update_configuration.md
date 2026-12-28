@@ -74,6 +74,10 @@ exclusion took effect. An exclusion published or changed after pldmd has
 already handled a given endpoint takes effect only on the next pldmd restart
 or rediscovery of that endpoint.
 
+A firmware update also contacts devices that have a static EID and are not
+discovered. For those, pldmd reads the exclusion set again at every update and
+matches it against the entity-manager object that carries the static EID.
+
 ## Pre and Post Update Condition Services
 
 PLDM firmware update supports optional pre and post update condition services
