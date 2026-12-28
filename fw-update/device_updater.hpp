@@ -263,7 +263,8 @@ class DeviceUpdater
      *  @param[in] downstreamComponentInfo - Component info of the downstream
      *                                      devices behind this FDP, keyed by
      *                                      DownstreamDeviceIndex; required
-     *                                      when downstreamJob is set.
+     *                                      when downstreamJob is set. Copied,
+     *                                      not kept.
      */
     explicit DeviceUpdater(
         mctp_eid_t eid, const uint8_t* package, size_t packageSize,
@@ -599,9 +600,11 @@ class DeviceUpdater
      *         update job rather than a direct FD update. */
     std::optional<DownstreamUpdateJob> downstreamJob;
 
-    /** @brief Component info of the downstream devices behind this FDP;
-     *         only valid (non-null) when downstreamJob is set. */
-    const DownstreamComponentInfo* downstreamComponentInfo = nullptr;
+    /** @brief Copy of the component info of the downstream devices behind
+     *         this FDP, taken when the job starts; set when downstreamJob is
+     *         set. The inventory manager can erase its own entry while the
+     *         job runs. */
+    std::optional<DownstreamComponentInfo> downstreamComponentInfo;
 
     /** @brief Component index is used to track the current component being
      *         updated if multiple components are applicable for the FD.

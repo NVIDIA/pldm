@@ -2219,6 +2219,80 @@ TEST_F(ComponentUpdaterTest, rejectedComponentFailsDeviceAfterLastComponent)
     waitForUpdateCompletionTask();
 }
 
+TEST_F(ComponentUpdaterTest, downstreamJobEndsOnceAfterEndpointRemoval)
+{
+    initializeFromParsedPackage();
+    if (updateManager.objPath.empty())
+    {
+        updateManager.objPath = "/xyz/openbmc_project/software/downstream_job";
+    }
+    updateManager.deviceUpdaterMap.emplace(0x1, nullptr);
+    const auto failed = software::Activation::Activations::Failed;
+
+    // The inventory manager owns this map.
+    DownstreamComponentInfoMap discovered;
+    discovered[0x1] = {
+        {0, std::make_tuple(
+                std::string("v"),
+                static_cast<uint16_t>(1 << PLDM_ACTIVATION_SELF_CONTAINED))}};
+    DownstreamUpdateJob job{0, DownstreamUpdateAddressMode::SingleDevice, {0}};
+    ComponentInfo emptyCompInfo{};
+    DeviceUpdater updater(0x1, packageBytes.data(), packageBytes.size(),
+                          fwDeviceIDRecord, compImageInfos, emptyCompInfo,
+                          compIdNameInfo, 512, &updateManager, job,
+                          &discovered.at(0x1));
+    updater.componentUpdaterMap.emplace(
+        0, std::make_pair(std::make_unique<ComponentUpdater>(
+                              0x1, packageBytes.data(), packageBytes.size(),
+                              fwDeviceIDRecord, compImageInfos, emptyCompInfo,
+                              compIdNameInfo, 512, &updateManager, &updater, 0),
+                          false));
+    auto& connection =
+        pldm::utils::RecordingAsioConnectionProvider::getAsioConnection();
+    connection->reset();
+    auto pendingCommands = [this]() {
+        std::vector<uint8_t> commands;
+        for (const auto& [key, value] : reqHandler.handlers)
+        {
+            (void)value;
+            if (!reqHandler.removeRequestContainer.contains(key))
+            {
+                commands.push_back(key.command);
+            }
+        }
+        return commands;
+    };
+
+    // The endpoint is removed while the job runs; then the component is
+    // applied and the device never answers again.
+    discovered.erase(0x1);
+    updater.componentUpdaterMap[0].first->updateComponentComplete(
+        ComponentUpdateStatus::UpdateComplete);
+    flushReadyEvents();
+    ASSERT_EQ(pendingCommands(),
+              (std::vector<uint8_t>{PLDM_ACTIVATE_FIRMWARE}));
+    EXPECT_EQ(updateManager.deviceCompletionCalls, 0U);
+
+    for (int i = 0; i < 16 && requesterPending(); ++i)
+    {
+        expireOutstandingRequests();
+        flushReadyEvents();
+    }
+    ASSERT_FALSE(requesterPending());
+#ifdef OEM_NVIDIA
+    ASSERT_EQ(connection->loggingCalls.size(), 1U);
+    EXPECT_EQ(connection->loggingCalls.front().messageId,
+              "NvidiaUpdate.1.4.PLDMCommandResponseTimedOut");
+    EXPECT_EQ(connection->loggingCalls.front().severity,
+              "xyz.openbmc_project.Logging.Entry.Level.Critical");
+#endif
+    EXPECT_EQ(updateManager.deviceCompletionCalls, 1U);
+    ASSERT_EQ(updateManager.deviceUpdateCompletionMap.size(), 1U);
+    EXPECT_FALSE(updateManager.deviceUpdateCompletionMap.at(0x1));
+    ASSERT_NE(updateManager.activation, nullptr);
+    EXPECT_EQ(updateManager.activation->activation(), failed);
+}
+
 TEST_F(ComponentUpdaterTest, activationTransportErrorAfterRejectedComponent)
 {
     initializeTwoComponentsForFailureReporting();

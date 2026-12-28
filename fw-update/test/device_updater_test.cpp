@@ -1094,6 +1094,41 @@ TEST_F(
     EXPECT_TRUE(localUpdater.isLiveActivationSupported());
 }
 
+TEST_F(DeviceUpdaterTest, downstreamJobKeepsComponentInfoAfterEndpointRemoval)
+{
+    using ApplyTimes = sdbusplus::xyz::openbmc_project::Software::server::
+        ApplyTime::RequestedApplyTimes;
+
+    updateManager.setRequestedApplyTime(ApplyTimes::OnReset);
+    ComponentImageInfos localCompImageInfos = compImageInfos;
+    std::get<static_cast<size_t>(
+        ComponentImageInfoPos::ReqCompActivationMethodPos)>(
+        localCompImageInfos[0])
+        .set(PLDM_ACTIVATION_SELF_CONTAINED);
+
+    // The inventory manager owns this map and changes it on its own schedule.
+    DownstreamComponentInfoMap discovered;
+    discovered[eid] = {
+        {0, std::make_tuple(
+                std::string("v"),
+                static_cast<uint16_t>(1 << PLDM_ACTIVATION_SELF_CONTAINED))}};
+    DownstreamUpdateJob job{0, DownstreamUpdateAddressMode::SingleDevice, {0}};
+    ComponentInfo emptyCompInfo{};
+    DeviceUpdater localUpdater(
+        eid, packageBytes.data(), packageBytes.size(), fwDeviceIDRecord,
+        localCompImageInfos, emptyCompInfo, compIdNameInfo, 512, &updateManager,
+        job, &discovered.at(eid));
+    localUpdater.componentActivationModifications.value = 0;
+    ASSERT_TRUE(localUpdater.isLiveActivationSupported());
+
+    // A refresh empties the entry, then the endpoint removal erases it. Stop
+    // at the first check: a job that reads the entry must not read it erased.
+    discovered.at(eid).clear();
+    ASSERT_TRUE(localUpdater.isLiveActivationSupported());
+    discovered.erase(eid);
+    EXPECT_TRUE(localUpdater.isLiveActivationSupported());
+}
+
 TEST_F(DeviceUpdaterTest,
        isLiveActivationSupportedReturnsFalseWhenNoImmediateAndNoPackageRequest)
 {

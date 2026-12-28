@@ -51,7 +51,10 @@ DeviceUpdater::DeviceUpdater(
     compInfo(compInfo), compIdNameInfo(compIdNameInfo),
     maxTransferSize(maxTransferSize), updateManager(updateManager),
     downstreamJob(downstreamJob),
-    downstreamComponentInfo(downstreamComponentInfo)
+    downstreamComponentInfo(
+        downstreamComponentInfo
+            ? std::optional<DownstreamComponentInfo>(*downstreamComponentInfo)
+            : std::nullopt)
 {}
 
 void DeviceUpdater::startFwUpdateFlow()
