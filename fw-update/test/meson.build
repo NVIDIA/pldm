@@ -23,7 +23,10 @@ fw_update_test_sources = [
 ]
 
 if get_option('oem-nvidia').enabled()
-    fw_update_test_sources += ['../../oem/nvidia/common/em_device.cpp']
+    fw_update_test_sources += [
+        '../../oem/nvidia/common/em_device.cpp',
+        '../oem-nvidia/reference_manifest.cpp',
+    ]
 endif
 
 openssl = dependency('openssl', required: true)
@@ -141,7 +144,7 @@ tests = [
 ]
 
 if get_option('oem-nvidia').enabled()
-    tests += ['em_device_policy_test']
+    tests += ['em_device_policy_test', 'reference_manifest_test']
 endif
 
 foreach t : tests

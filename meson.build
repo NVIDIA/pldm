@@ -543,7 +543,10 @@ endif
 
 # fw-update reads the EM devices too, so this is not under pldm-type2
 if get_option('oem-nvidia').enabled()
-    source_files += ['oem/nvidia/common/em_device.cpp']
+    source_files += [
+        'oem/nvidia/common/em_device.cpp',
+        'fw-update/oem-nvidia/reference_manifest.cpp',
+    ]
 endif
 
 if get_option('pldm-type2').enabled()

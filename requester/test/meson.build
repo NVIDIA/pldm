@@ -35,7 +35,10 @@ requester_test_sources = [
 ]
 
 if get_option('oem-nvidia').enabled()
-    requester_test_sources += ['../../oem/nvidia/common/em_device.cpp']
+    requester_test_sources += [
+        '../../oem/nvidia/common/em_device.cpp',
+        '../../fw-update/oem-nvidia/reference_manifest.cpp',
+    ]
 endif
 
 # Shared by every test below: compile once and link into each test.

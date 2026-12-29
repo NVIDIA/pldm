@@ -17,6 +17,9 @@
 #include "fw-update/package_parser.hpp"
 #include "fw-update/reference_manifest_header.hpp"
 #include "package_test_utils.hpp"
+#ifdef OEM_NVIDIA
+#include "reference_manifest_test_utils.hpp"
+#endif
 
 #include <libpldm/edac.h>
 
@@ -1008,6 +1011,60 @@ TEST(PackageParser, ParsesACreatorBuiltPackageWithAReferenceManifest)
     EXPECT_EQ(std::get<ComponentImageSetVersion>(records[2]), "VersionString4");
     EXPECT_EQ(parser->getComponentImageInfos().size(), 3U);
 }
+
+#ifdef OEM_NVIDIA
+// A manifest in the NVIDIA format that breaks the rules of that format is a
+// bad package: parsing fails, whatever the update would have used of it
+TEST(PackageParser, RejectsAMalformedNvidiaReferenceManifest)
+{
+    using pldm::fw_update::reference_manifest_test::ManifestRecord;
+    using pldm::fw_update::reference_manifest_test::manifestWith;
+
+    auto trailingByte = manifestWith(0, {ManifestRecord{}});
+    trailingByte.push_back(0x00);
+    // The record names component image 0 only
+    const auto otherComponent = manifestWith(1, {ManifestRecord{}});
+    auto badVendorIdLength = manifestWith(0, {ManifestRecord{}});
+    badVendorIdLength[1] = 0x02;
+
+    for (const auto& manifest :
+         {trailingByte, otherComponent, badVendorIdLength})
+    {
+        SCOPED_TRACE(manifest.size());
+        const auto pkg = package_test::buildPackage(
+            {{.uuid = manifestUuidA, .referenceManifest = manifest}},
+            {package_test::PackageComponent{}});
+        auto parser = parsePkgHeader(pkg.data(), pkg.size());
+        ASSERT_NE(parser, nullptr);
+        EXPECT_THROW(parser->parse(pkg, pkg.size()), InternalFailure);
+    }
+}
+
+// Only a malformed manifest fails the package: a valid one, one of an
+// unsupported format version and one of another format are kept
+TEST(PackageParser, KeepsANvidiaReferenceManifestThatIsNotMalformed)
+{
+    using pldm::fw_update::reference_manifest_test::manifestEnvelope;
+    using pldm::fw_update::reference_manifest_test::ManifestRecord;
+    using pldm::fw_update::reference_manifest_test::manifestWith;
+
+    const auto valid = manifestWith(0, {ManifestRecord{}});
+    auto unsupportedVersion = manifestEnvelope();
+    unsupportedVersion[22] = 0x02;
+    const std::vector<uint8_t> otherFormat{0x01, 0x02, 0x03};
+
+    for (const auto& manifest : {valid, unsupportedVersion, otherFormat})
+    {
+        SCOPED_TRACE(manifest.size());
+        const auto pkg = package_test::buildPackage(
+            {{.uuid = manifestUuidA, .referenceManifest = manifest}},
+            {package_test::PackageComponent{}});
+        const auto parser = parsePackage(pkg);
+        ASSERT_NE(parser, nullptr);
+        EXPECT_EQ(manifestOf(*parser, 0), manifest);
+    }
+}
+#endif
 
 TEST(ReferenceManifestHeader, DecodesTheVendorHeader)
 {

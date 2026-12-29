@@ -18,6 +18,9 @@
 
 #include "common/utils.hpp"
 #include "package_signature.hpp"
+#ifdef OEM_NVIDIA
+#include "oem-nvidia/reference_manifest.hpp"
+#endif
 
 #include <libpldm/edac.h>
 #include <libpldm/firmware_update.h>
@@ -260,6 +263,27 @@ size_t PackageParser::parseFDIdentificationArea(
                     record + recordLength);
             }
         }
+
+#ifdef OEM_NVIDIA
+        // A reference manifest in the NVIDIA format that breaks the rules
+        // of that format makes this a bad package, whether or not an update
+        // would read it. A manifest of another format or of an unsupported
+        // version is kept as it is.
+        if (referenceManifest)
+        {
+            const auto manifest =
+                reference_manifest::parse(*referenceManifest, componentsList);
+            if (manifest.getParseResult() ==
+                reference_manifest::ParseResult::Malformed)
+            {
+                error(
+                    "Firmware device ID record {INDEX} has a malformed reference manifest: {DETAIL}",
+                    "INDEX", fwDeviceIDRecords.size(), "DETAIL",
+                    manifest.getDetail());
+                throw InternalFailure();
+            }
+        }
+#endif
 
         fwDeviceIDRecords.emplace_back(std::make_tuple(
             deviceUpdateOptionFlags, componentsList,
