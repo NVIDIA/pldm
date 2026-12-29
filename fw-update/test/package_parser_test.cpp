@@ -15,6 +15,8 @@
  * limitations under the License.
  */
 #include "fw-update/package_parser.hpp"
+#include "fw-update/reference_manifest_header.hpp"
+#include "package_test_utils.hpp"
 
 #include <libpldm/edac.h>
 
@@ -22,8 +24,11 @@
 #include <xyz/openbmc_project/Software/Update/error.hpp>
 
 #include <array>
+#include <cstdint>
 #include <memory>
+#include <numeric>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <typeinfo>
 
@@ -85,6 +90,7 @@ TEST(PackageParser, ValidPkgSingleDescriptorSingleComponent)
            std::vector<uint8_t>{0x16, 0x20, 0x23, 0xC9, 0x3E, 0xC5, 0x41, 0x15,
                                 0x95, 0xF4, 0x48, 0x70, 0x1D, 0x49, 0xD6,
                                 0x75}}},
+         {},
          {}},
     };
     EXPECT_EQ(outfwDeviceIDRecords, fwDeviceIDRecords);
@@ -165,6 +171,7 @@ TEST(PackageParser, ValidPkgMultipleDescriptorsMultipleComponents)
            std::vector<uint8_t>{0x47, 0x16, 0x00, 0x00}},
           {PLDM_FWUP_VENDOR_DEFINED,
            std::make_tuple("OpenBMC", std::vector<uint8_t>{0x12, 0x34})}},
+         {},
          {}},
         {0,
          {0, 1, 2},
@@ -173,6 +180,7 @@ TEST(PackageParser, ValidPkgMultipleDescriptorsMultipleComponents)
            std::vector<uint8_t>{0x12, 0x44, 0xD2, 0x64, 0x8D, 0x7D, 0x47, 0x18,
                                 0xA0, 0x30, 0xFC, 0x8A, 0x56, 0x58, 0x7D,
                                 0x5C}}},
+         {},
          {}},
         {0,
          {0},
@@ -181,6 +189,7 @@ TEST(PackageParser, ValidPkgMultipleDescriptorsMultipleComponents)
            std::vector<uint8_t>{0x12, 0x44, 0xD2, 0x64, 0x8D, 0x7D, 0x47, 0x18,
                                 0xA0, 0x30, 0xFC, 0x8A, 0x56, 0x58, 0x7D,
                                 0x5D}}},
+         {},
          {}},
     };
     EXPECT_EQ(outfwDeviceIDRecords, fwDeviceIDRecords);
@@ -786,6 +795,7 @@ TEST_F(PackageParserMultipleDescSameType, DescriptorsMatch)
            std::make_tuple("OpenBMC", std::vector<uint8_t>{0x12, 0x34})},
           {PLDM_FWUP_VENDOR_DEFINED,
            std::make_tuple("SKU", std::vector<uint8_t>{0x12, 0x34, 0x56})}},
+         {},
          {}}};
     EXPECT_EQ(outfwDeviceIDRecords, fwDeviceIDRecords);
 }
@@ -811,6 +821,237 @@ TEST_F(PackageParserMultipleDescSameType, DescriptorsNoMatch)
            std::make_tuple("OpenBMC", std::vector<uint8_t>{0x12, 0x34})},
           {PLDM_FWUP_VENDOR_DEFINED,
            std::make_tuple("SKU", std::vector<uint8_t>{0x12, 0x34, 0x57})}},
+         {},
          {}}};
     EXPECT_NE(outfwDeviceIDRecords, incorrectfwDeviceIDRecords);
+}
+
+namespace
+{
+
+namespace package_test = pldm::fw_update::package_test;
+
+const std::vector<uint8_t> manifestUuidA{
+    0x16, 0x20, 0x23, 0xC9, 0x3E, 0xC5, 0x41, 0x15,
+    0x95, 0xF4, 0x48, 0x70, 0x1D, 0x49, 0xD6, 0x75};
+const std::vector<uint8_t> manifestUuidB{
+    0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
+    0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F};
+
+/** @brief Opaque ReferenceManifestData: the parser keeps the bytes without
+ *         reading them */
+const std::vector<uint8_t> someManifest{0x04, 0x04, 0x47, 0x16, 0x00,
+                                        0x00, 0xA1, 0xA2, 0xA3};
+
+using package_test::manifestOf;
+using package_test::parsePackage;
+using package_test::readFile;
+
+/** @brief Reaches the firmware device identification area on its own, so a
+ *         test can tell a rejected record from a package rejected later */
+class FirmwareDeviceAreaProbe : public PackageParser
+{
+  public:
+    using PackageParser::PackageParser;
+
+    /** @brief Parse the records of a package built by
+     *         package_test::buildPackage() */
+    void parseRecords(const std::vector<uint8_t>& pkg, uint8_t recordCount)
+    {
+        // The records follow the fixed header fields, the two-byte package
+        // version string "V1" and DeviceIDRecordCount
+        const size_t offset = sizeof(pldm_package_header_information) + 2 + 1;
+        parseFDIdentificationArea(recordCount, pkg, offset,
+                                  PLDM_PACKAGE_HEADER_FORMAT_REVISION_FR04H);
+    }
+};
+
+} // namespace
+
+TEST(PackageParser, KeepsTheReferenceManifestOfEachRecord)
+{
+    // 300 bytes, so ReferenceManifestLength needs more than its low byte
+    std::vector<uint8_t> longManifest(300);
+    std::iota(longManifest.begin(), longManifest.end(), uint8_t{1});
+    const auto pkg = package_test::buildPackage(
+        {{.uuid = manifestUuidA,
+          .applicable = 0x05,
+          .referenceManifest = longManifest,
+          .packageData = {0xD1, 0xD2, 0xD3}},
+         {.uuid = manifestUuidB, .applicable = 0x02}},
+        {{.classification = 10, .identifier = 100},
+         {.classification = 10, .identifier = 101},
+         {.classification = 11, .identifier = 0xC0DE}});
+
+    auto parser = parsePkgHeader(pkg.data(), pkg.size());
+    ASSERT_NE(parser, nullptr);
+    ASSERT_EQ(parser->getFormatVersion(),
+              PLDM_PACKAGE_HEADER_FORMAT_REVISION_FR04H);
+    parser->parse(pkg, pkg.size());
+
+    const auto& records = parser->getFwDeviceIDRecords();
+    ASSERT_EQ(records.size(), 2U);
+    EXPECT_EQ(manifestOf(*parser, 0), longManifest);
+    EXPECT_FALSE(manifestOf(*parser, 1).has_value());
+    // The package data before the manifest is still the record's own
+    EXPECT_EQ(std::get<FirmwareDevicePackageData>(records[0]),
+              (std::vector<uint8_t>{0xD1, 0xD2, 0xD3}));
+    EXPECT_TRUE(std::get<FirmwareDevicePackageData>(records[1]).empty());
+    EXPECT_EQ(std::get<ApplicableComponents>(records[0]),
+              (ApplicableComponents{0, 2}));
+}
+
+TEST(PackageParser, DroppedRecordTakesItsReferenceManifestAlong)
+{
+    // The first record names only a component image the package does not
+    // have: the parser drops it, and the manifests stay aligned
+    const auto pkg = package_test::buildPackage(
+        {{.uuid = manifestUuidB,
+          .applicable = 0x80,
+          .referenceManifest = {0x01}},
+         {.uuid = manifestUuidA,
+          .applicable = 0x01,
+          .referenceManifest = someManifest}},
+        {package_test::PackageComponent{}});
+    const auto parser = parsePackage(pkg);
+    ASSERT_NE(parser, nullptr);
+    ASSERT_EQ(parser->getFwDeviceIDRecords().size(), 1U);
+    EXPECT_EQ(manifestOf(*parser, 0), someManifest);
+}
+
+TEST(PackageParser, OlderFormatRevisionsHaveNoReferenceManifest)
+{
+    const auto pkg = readFile("./test_pkg");
+    const auto parser = parsePackage(pkg);
+    ASSERT_NE(parser, nullptr);
+    ASSERT_FALSE(parser->getFwDeviceIDRecords().empty());
+    EXPECT_FALSE(manifestOf(*parser, 0).has_value());
+}
+
+TEST(PackageParser, RejectsRecordLengthWithoutTheReferenceManifest)
+{
+    // A writer that reads the field list of DSP0267 v1.3.0 Table 4 literally
+    // leaves ReferenceManifestData out of RecordLength. With a manifest as
+    // long as the descriptor, the descriptor bytes would be taken as the
+    // manifest; the record must be rejected instead.
+    const std::vector<uint8_t> manifest(4 + manifestUuidA.size(), 0xA5);
+    const auto pkg = package_test::buildPackage(
+        {{.uuid = manifestUuidA,
+          .referenceManifest = manifest,
+          .recordLengthExcludesManifest = true}},
+        {package_test::PackageComponent{}});
+    // The record itself is rejected, not only the package after it
+    FirmwareDeviceAreaProbe probe(static_cast<PackageHeaderSize>(pkg.size()),
+                                  "V1", 8,
+                                  PLDM_PACKAGE_HEADER_FORMAT_REVISION_FR04H);
+    EXPECT_THROW(probe.parseRecords(pkg, 1), InternalFailure);
+    auto parser = parsePkgHeader(pkg.data(), pkg.size());
+    ASSERT_NE(parser, nullptr);
+    EXPECT_THROW(parser->parse(pkg, pkg.size()), InternalFailure);
+}
+
+TEST(PackageParser, RejectsFewerDescriptorsThanDescriptorCount)
+{
+    const auto pkg = package_test::buildPackage(
+        {{.uuid = manifestUuidA,
+          .referenceManifest = someManifest,
+          .descriptorCountField = 2}},
+        {package_test::PackageComponent{}});
+    auto parser = parsePkgHeader(pkg.data(), pkg.size());
+    ASSERT_NE(parser, nullptr);
+    EXPECT_THROW(parser->parse(pkg, pkg.size()), InternalFailure);
+}
+
+TEST(PackageParser, RejectsDescriptorBytesBeyondDescriptorCount)
+{
+    // A second UUID descriptor that DescriptorCount does not count: the
+    // fields no longer end at RecordLength
+    std::vector<uint8_t> secondDescriptor{0x02, 0x00, 0x10, 0x00};
+    secondDescriptor.insert(secondDescriptor.end(), manifestUuidB.begin(),
+                            manifestUuidB.end());
+    const auto pkg = package_test::buildPackage(
+        {{.uuid = manifestUuidA,
+          .referenceManifest = someManifest,
+          .extraDescriptorBytes = secondDescriptor}},
+        {package_test::PackageComponent{}});
+    auto parser = parsePkgHeader(pkg.data(), pkg.size());
+    ASSERT_NE(parser, nullptr);
+    EXPECT_THROW(parser->parse(pkg, pkg.size()), InternalFailure);
+}
+
+// The package creator tool built this package: see package_test_utils.hpp
+TEST(PackageParser, ParsesACreatorBuiltPackageWithAReferenceManifest)
+{
+    const auto pkg = readFile("./test_pkg_v4_reference_manifest");
+    const auto parser = parsePackage(pkg);
+    ASSERT_NE(parser, nullptr);
+    EXPECT_EQ(parser->getFormatVersion(),
+              PLDM_PACKAGE_HEADER_FORMAT_REVISION_FR04H);
+    const auto& records = parser->getFwDeviceIDRecords();
+    ASSERT_EQ(records.size(), 3U);
+    EXPECT_FALSE(manifestOf(*parser, 0).has_value());
+    // The 66 bytes of the tool's example manifest, which starts with the
+    // IANA vendor header; reference_manifest_test decodes them
+    const auto& manifest = manifestOf(*parser, 1);
+    ASSERT_TRUE(manifest.has_value());
+    ASSERT_EQ(manifest->size(), 66U);
+    EXPECT_EQ(std::vector<uint8_t>(manifest->begin(), manifest->begin() + 6),
+              (std::vector<uint8_t>{0x04, 0x04, 0x47, 0x16, 0x00, 0x00}));
+    EXPECT_FALSE(manifestOf(*parser, 2).has_value());
+
+    // The fields before the manifest are read as the creator wrote them
+    EXPECT_EQ(std::get<ComponentImageSetVersion>(records[1]), "VersionString3");
+    EXPECT_EQ(std::get<ApplicableComponents>(records[1]),
+              (ApplicableComponents{0, 1, 2}));
+    EXPECT_EQ(std::get<Descriptors>(records[1]).size(), 1U);
+    EXPECT_EQ(std::get<Descriptors>(records[0]).size(), 3U);
+    EXPECT_EQ(std::get<ComponentImageSetVersion>(records[2]), "VersionString4");
+    EXPECT_EQ(parser->getComponentImageInfos().size(), 3U);
+}
+
+TEST(ReferenceManifestHeader, DecodesTheVendorHeader)
+{
+    // IANA registry, the four-byte enterprise number 5703, two more bytes
+    const std::vector<uint8_t> data{0x04, 0x04, 0x47, 0x16,
+                                    0x00, 0x00, 0xAA, 0xBB};
+    const auto header = decodeReferenceManifestHeader(data);
+    ASSERT_TRUE(header.has_value());
+    EXPECT_EQ(header->svhId, svhIdIana);
+    EXPECT_EQ(header->vendorId.size(), svhIanaVendorIdLength);
+    EXPECT_EQ(
+        std::vector<uint8_t>(header->vendorId.begin(), header->vendorId.end()),
+        (std::vector<uint8_t>{0x47, 0x16, 0x00, 0x00}));
+    EXPECT_EQ(
+        std::vector<uint8_t>(header->payload.begin(), header->payload.end()),
+        (std::vector<uint8_t>{0xAA, 0xBB}));
+}
+
+TEST(ReferenceManifestHeader, TakesAVendorIdOfAnyLength)
+{
+    // The length a registry requires is the caller's check
+    const std::vector<uint8_t> noVendorId{0x00, 0x00, 0x11};
+    auto header = decodeReferenceManifestHeader(noVendorId);
+    ASSERT_TRUE(header.has_value());
+    EXPECT_EQ(header->svhId, 0x00);
+    EXPECT_TRUE(header->vendorId.empty());
+    EXPECT_EQ(header->payload.size(), 1U);
+
+    const std::vector<uint8_t> headerOnly{0x03, 0x02, 0xDE, 0x10};
+    header = decodeReferenceManifestHeader(headerOnly);
+    ASSERT_TRUE(header.has_value());
+    EXPECT_EQ(header->svhId, 0x03);
+    EXPECT_EQ(header->vendorId.size(), 2U);
+    EXPECT_TRUE(header->payload.empty());
+}
+
+TEST(ReferenceManifestHeader, RejectsDataThatEndsInsideTheHeader)
+{
+    for (const std::vector<uint8_t>& data :
+         {std::vector<uint8_t>{}, std::vector<uint8_t>{0x04},
+          std::vector<uint8_t>{0x04, 0x04, 0x47},
+          std::vector<uint8_t>{0x04, 0xFF, 0x47, 0x16, 0x00, 0x00}})
+    {
+        SCOPED_TRACE(data.size());
+        EXPECT_FALSE(decodeReferenceManifestHeader(data).has_value());
+    }
 }

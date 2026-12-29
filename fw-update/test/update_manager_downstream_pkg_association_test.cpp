@@ -232,7 +232,8 @@ class JobSequencing : public testing::Test
     {
         records.emplace_back(DeviceUpdateOptionFlags{}, components,
                              ComponentImageSetVersion{}, Descriptors{},
-                             FirmwareDevicePackageData{});
+                             FirmwareDevicePackageData{},
+                             FirmwareDeviceReferenceManifest{});
         return records.size() - 1;
     }
 

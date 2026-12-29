@@ -135,7 +135,8 @@ TEST_F(ItemUpdateManagerTest, AssociatePkgToDeviceMatchAndMismatch)
     FirmwareDeviceIDRecords records;
     records.emplace_back(DeviceUpdateOptionFlags{}, ApplicableComponents{},
                          ComponentImageSetVersion{"v1"}, matchingDescriptors,
-                         FirmwareDevicePackageData{});
+                         FirmwareDevicePackageData{},
+                         FirmwareDeviceReferenceManifest{});
     auto offset = manager.associatePkgToDevice(records, matchingDescriptors);
     ASSERT_TRUE(offset.has_value());
     EXPECT_EQ(*offset, 0u);
@@ -147,7 +148,8 @@ TEST_F(ItemUpdateManagerTest, AssociatePkgToDeviceMatchAndMismatch)
     FirmwareDeviceIDRecords noMatch;
     noMatch.emplace_back(DeviceUpdateOptionFlags{}, ApplicableComponents{},
                          ComponentImageSetVersion{"v1"}, extra,
-                         FirmwareDevicePackageData{});
+                         FirmwareDevicePackageData{},
+                         FirmwareDeviceReferenceManifest{});
     EXPECT_FALSE(
         manager.associatePkgToDevice(noMatch, matchingDescriptors).has_value());
 }

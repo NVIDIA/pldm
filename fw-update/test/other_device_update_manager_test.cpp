@@ -306,6 +306,7 @@ TEST_F(OtherDeviceUpdateManagerTest, extractOtherDevicePkgs)
            std::vector<uint8_t>{0x16, 0x20, 0x23, 0xC9, 0x3E, 0xC5, 0x41, 0x15,
                                 0x95, 0xF4, 0x48, 0x70, 0x1D, 0x49, 0xD6,
                                 0x75}}},
+         {},
          {}},
     };
 
@@ -333,6 +334,7 @@ TEST_F(OtherDeviceUpdateManagerTest, fetchDescriptorsFromPackage_ValidUuidSku)
          {PLDM_FWUP_VENDOR_DEFINED,
           std::make_tuple("APSKU",
                           std::vector<uint8_t>{0x01, 0x02, 0x03, 0x04})}},
+        {},
         {}};
 
     auto result =
@@ -357,6 +359,7 @@ TEST_F(OtherDeviceUpdateManagerTest,
                                0x95, 0xF4, 0x48, 0x70, 0x1D, 0x49, 0xD6, 0x75}},
          {PLDM_FWUP_VENDOR_DEFINED,
           std::make_tuple("APSKU", std::vector<uint8_t>{0x01, 0x02, 0x03})}},
+        {},
         {}};
 
     auto result =
@@ -689,7 +692,8 @@ TEST_F(OtherDeviceUpdateManagerTest,
           {PLDM_FWUP_VENDOR_DEFINED,
            std::make_tuple("APSKU",
                            std::vector<uint8_t>{0x01, 0x02, 0x03, 0x04})}},
-         {0}}};
+         {0},
+         {}}};
     ComponentImageInfos compImageInfos{
         {10, 100, 0xFFFFFFFF, 0, 0, 0, 4, "VersionString2"}};
 
@@ -721,7 +725,8 @@ TEST_F(OtherDeviceUpdateManagerTest,
                                 0x02}},
           {PLDM_FWUP_VENDOR_DEFINED,
            std::make_tuple("APSKU", std::vector<uint8_t>{0x01, 0x02, 0x03})}},
-         {0}},
+         {0},
+         {}},
         // No UUID descriptor => empty UUID
         {1,
          {0},
@@ -729,7 +734,8 @@ TEST_F(OtherDeviceUpdateManagerTest,
          {{PLDM_FWUP_VENDOR_DEFINED,
            std::make_tuple("APSKU",
                            std::vector<uint8_t>{0x01, 0x02, 0x03, 0x04})}},
-         {0}},
+         {0},
+         {}},
         // UUID+SKU not found in descriptor map
         {1,
          {0},
@@ -741,7 +747,8 @@ TEST_F(OtherDeviceUpdateManagerTest,
           {PLDM_FWUP_VENDOR_DEFINED,
            std::make_tuple("APSKU",
                            std::vector<uint8_t>{0x01, 0x02, 0x03, 0x04})}},
-         {0}},
+         {0},
+         {}},
         // Matching descriptors but invalid applicable components
         {1,
          {},
@@ -753,6 +760,7 @@ TEST_F(OtherDeviceUpdateManagerTest,
           {PLDM_FWUP_VENDOR_DEFINED,
            std::make_tuple("APSKU",
                            std::vector<uint8_t>{0x01, 0x02, 0x03, 0x04})}},
+         {},
          {}}};
     ComponentImageInfos compImageInfos{
         {10, 100, 0xFFFFFFFF, 0, 0, 0, 4, "VersionString2"}};
@@ -851,7 +859,8 @@ TEST_F(OtherDeviceUpdateManagerTest,
           {PLDM_FWUP_VENDOR_DEFINED,
            std::make_tuple("APSKU",
                            std::vector<uint8_t>{0x01, 0x02, 0x03, 0x04})}},
-         {0}}};
+         {0},
+         {}}};
     ComponentImageInfos compImageInfos{
         {10, deadComponent, 0xFFFFFFFF, 0, 0, 0, 4, "DeadVersion"}};
     size_t result = syncExtractOtherDevicePkgs(
@@ -898,6 +907,7 @@ TEST_F(OtherDeviceUpdateManagerTest,
          {PLDM_FWUP_VENDOR_DEFINED,
           std::make_tuple("BOARDID",
                           std::vector<uint8_t>{0x01, 0x02, 0x03, 0x04})}},
+        {},
         {}};
 
     auto result =
@@ -985,6 +995,7 @@ TEST_F(OtherDeviceUpdateManagerTest,
         {0x00},
         "VersionString2",
         {{PLDM_FWUP_UUID, std::vector<uint8_t>{}}},
+        {},
         {}};
 
     auto result =
@@ -1004,6 +1015,7 @@ TEST_F(OtherDeviceUpdateManagerTest,
         {0x00},
         "VersionString2",
         {{PLDM_FWUP_VENDOR_DEFINED, std::vector<uint8_t>{0x01, 0x02, 0x03}}},
+        {},
         {}};
 
     EXPECT_THROW(

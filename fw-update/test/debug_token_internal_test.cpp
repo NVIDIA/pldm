@@ -388,7 +388,7 @@ FirmwareDeviceIDRecord tokenRecord(const std::string& uuid,
     {
         bytes.push_back(std::stoi(uuid.substr(i, 2), nullptr, 16));
     }
-    return {1, components, "TokenSet", {{PLDM_FWUP_UUID, bytes}}, {}};
+    return {1, components, "TokenSet", {{PLDM_FWUP_UUID, bytes}}, {}, {}};
 }
 
 const ComponentImageInfos tokenImage{

@@ -17,6 +17,8 @@
 
 #include "fw-update/package_parser.hpp"
 
+#include <xyz/openbmc_project/Common/error.hpp>
+
 #include <array>
 #include <cstring>
 
@@ -244,19 +246,25 @@ TEST(PackageParserStubErrorTest, parseFDDeviceRecordDecodeFailureThrows)
 }
 
 TEST(PackageParserStubErrorTest,
-     parseFDSkipsDescriptorLoopWhenDescriptorLengthIsZero)
+     parseFDRejectsDescriptorCountBeyondTheDescriptorBytes)
 {
+    // DescriptorCount 1 with no descriptor bytes left is a malformed record,
+    // not a record without descriptors. RecordLength 13 is the 11-byte record
+    // header, the one-byte ApplicableComponents bitmap and the one-byte
+    // version string, so the field walk alone would accept the record: only
+    // the DescriptorCount check can reject it.
     stubMode = StubMode::success;
     stubDescriptorCount = 1;
-    stubRecordLength = 10;
+    stubRecordLength = 13;
     stubRecordDescriptorsLength = 0;
     PackageParserProbe parser(32, "v", 8,
                               PLDM_PACKAGE_HEADER_FORMAT_REVISION_FR01H);
     std::vector<uint8_t> data(32, 0);
 
-    auto offset = parser.callParseFD(1, data, 0,
-                                     PLDM_PACKAGE_HEADER_FORMAT_REVISION_FR01H);
-    EXPECT_EQ(offset, stubRecordLength);
+    EXPECT_THROW(
+        parser.callParseFD(1, data, 0,
+                           PLDM_PACKAGE_HEADER_FORMAT_REVISION_FR01H),
+        sdbusplus::xyz::openbmc_project::Common::Error::InternalFailure);
 
     stubDescriptorCount = 0;
     stubRecordLength = 8;
@@ -472,8 +480,12 @@ TEST(PackageParserStubErrorTest, gettersCoverPopulatedRecordsAndComponents)
     PackageParserProbe parser(64, "pkg-version", 8,
                               PLDM_PACKAGE_HEADER_FORMAT_REVISION_FR01H);
     parser.fwDeviceIDRecords.emplace_back(FirmwareDeviceIDRecord{
-        DeviceUpdateOptionFlags{1}, ApplicableComponents{0x01},
-        std::string("device"), Descriptors{}, FirmwareDevicePackageData{}});
+        DeviceUpdateOptionFlags{1},
+        ApplicableComponents{0x01},
+        std::string("device"),
+        Descriptors{},
+        FirmwareDevicePackageData{},
+        {}});
     parser.componentImageInfos.emplace_back(
         std::make_tuple(static_cast<uint16_t>(2), static_cast<uint16_t>(3),
                         static_cast<uint32_t>(0), CompOptions{},

@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <optional>
 #include <set>
 #include <string>
 #include <tuple>
@@ -198,10 +199,15 @@ using DeviceUpdateOptionFlags = std::bitset<32>;
 using ApplicableComponents = std::vector<size_t>;
 using ComponentImageSetVersion = std::string;
 using FirmwareDevicePackageData = std::vector<uint8_t>;
+// ReferenceManifestData of a firmware device ID record (DSP0267 v1.3.0
+// Table 4). The field is optional: a record of a package header format
+// revision before 4 has none, and a record can carry it with length 0.
+using ReferenceManifestData = std::vector<uint8_t>;
+using FirmwareDeviceReferenceManifest = std::optional<ReferenceManifestData>;
 using FirmwareDeviceIDRecord =
     std::tuple<DeviceUpdateOptionFlags, ApplicableComponents,
-               ComponentImageSetVersion, Descriptors,
-               FirmwareDevicePackageData>;
+               ComponentImageSetVersion, Descriptors, FirmwareDevicePackageData,
+               FirmwareDeviceReferenceManifest>;
 using FirmwareDeviceIDRecords = std::vector<FirmwareDeviceIDRecord>;
 
 // ComponentImageInformation

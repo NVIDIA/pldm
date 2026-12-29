@@ -799,6 +799,7 @@ TEST_F(UpdateManagerTest, getComponentName)
           std::vector<uint8_t>{0x16, 0x20, 0x23, 0xC9, 0x3E, 0xC5, 0x41, 0x15,
                                0x95, 0xF4, 0x48, 0x70, 0x1D, 0x49, 0xD6,
                                0x75}}},
+        {},
         {}};
 
     size_t componentIndex = 0;
@@ -844,6 +845,7 @@ TEST_F(UpdateManagerTest, getComponentNameUsesDownstreamDeviceName)
           std::vector<uint8_t>{0x16, 0x20, 0x23, 0xC9, 0x3E, 0xC5, 0x41, 0x15,
                                0x95, 0xF4, 0x48, 0x70, 0x1D, 0x49, 0xD6,
                                0x75}}},
+        {},
         {}};
     processPackageStream(updateManager, "./test_pkg");
 
@@ -967,6 +969,7 @@ TEST_F(UpdateManagerTest, getComponentName_DoesNotFindComponent)
           std::vector<uint8_t>{0x16, 0x20, 0x23, 0xC9, 0x3E, 0xC5, 0x41, 0x15,
                                0x95, 0xF4, 0x48, 0x70, 0x1D, 0x49, 0xD6,
                                0x75}}},
+        {},
         {}};
 
     size_t componentIndex = 0;
@@ -1022,6 +1025,7 @@ TEST_F(UpdateManagerTest, getComponentName_ForEmptyComponentNameMap)
           std::vector<uint8_t>{0x16, 0x20, 0x23, 0xC9, 0x3E, 0xC5, 0x41, 0x15,
                                0x95, 0xF4, 0x48, 0x70, 0x1D, 0x49, 0xD6,
                                0x75}}},
+        {},
         {}};
 
     size_t componentIndex = 0;
@@ -3085,7 +3089,8 @@ TEST_F(UpdateManagerTest,
     // parse a real package before overriding the records under test.
     ASSERT_EQ(processPackageStream(updateManager, "./test_pkg"), 0);
     ASSERT_NE(updateManager.parser, nullptr);
-    updateManager.fwDeviceIDRecords = {{1, {0}, "Version", Descriptors{}, {}}};
+    updateManager.fwDeviceIDRecords = {
+        {1, {0}, "Version", Descriptors{}, {}, {}}};
     // The gate's reject path publishes the final activation status, which
     // registers an Activation object at objPath; give it a valid path since
     // this test calls the gate without going through processPackageDataDefer().
@@ -3333,6 +3338,7 @@ TEST_F(UpdateManagerTest, associatePkgToDevicesWithoutTargetFiltering)
          ApplicableComponents{0, 1},
          "VersionString",
          descriptors,
+         {},
          {}}};
     ComponentImageInfos compImageInfos{{10, 100, 0xFFFFFFFF, 0, 0, 0, 4, "V1"},
                                        {10, 101, 0xFFFFFFFF, 0, 0, 4, 4, "V2"}};
@@ -3364,6 +3370,7 @@ TEST_F(UpdateManagerTest, associatePkgToDevicesFiltersRequestedComponents)
          ApplicableComponents{0, 1},
          "VersionString",
          descriptors,
+         {},
          {}}};
     ComponentImageInfos compImageInfos{{10, 100, 0xFFFFFFFF, 0, 0, 0, 4, "V1"},
                                        {10, 101, 0xFFFFFFFF, 0, 0, 4, 4, "V2"}};
@@ -3399,6 +3406,7 @@ TEST_F(UpdateManagerTest, associatePkgToDevicesSkipsEmptyFilteredComponentLists)
          ApplicableComponents{0, 1},
          "VersionString",
          descriptors,
+         {},
          {}}};
     ComponentImageInfos compImageInfos{{10, 100, 0xFFFFFFFF, 0, 0, 0, 4, "V1"},
                                        {10, 101, 0xFFFFFFFF, 0, 0, 4, 4, "V2"}};

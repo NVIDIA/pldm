@@ -2099,7 +2099,9 @@ DeviceUpdaterInfos UpdateManager::associatePkgToDownstreamDevices(
                             .begin(),
                         std::get<DownstreamPackageData>(
                             downstreamDeviceIDRecords[index])
-                            .end()}));
+                            .end()},
+                    // The manifest of a downstream record is not kept
+                    FirmwareDeviceReferenceManifest{}));
                 auto recordOffset = outFwDeviceIDRecords.size() - 1;
                 outDownstreamJobByRecordOffset.emplace(recordOffset, job);
                 deviceUpdaterInfos.emplace_back(eid, recordOffset);

@@ -67,6 +67,7 @@ class PackageAssociationEmptyTargetFiltering : public testing::Test
            std::vector<uint8_t>{0x47, 0x16, 0x00, 0x00}},
           {PLDM_FWUP_VENDOR_DEFINED,
            std::make_tuple("GLACIERDSD", std::vector<uint8_t>{0x50})}},
+         {},
          {}},
         {1,
          {0, 2},
@@ -79,6 +80,7 @@ class PackageAssociationEmptyTargetFiltering : public testing::Test
            std::vector<uint8_t>{0x47, 0x16, 0x00, 0x00}},
           {PLDM_FWUP_VENDOR_DEFINED,
            std::make_tuple("GLACIERDSD", std::vector<uint8_t>{0x10})}},
+         {},
          {}},
     };
 
@@ -141,6 +143,7 @@ TEST_F(PackageAssociationEmptyTargetFiltering, MatchingDescriptors)
            std::vector<uint8_t>{0x47, 0x16, 0x00, 0x00}},
           {PLDM_FWUP_VENDOR_DEFINED,
            std::make_tuple("GLACIERDSD", std::vector<uint8_t>{0x50})}},
+         {},
          {}},
         {1,
          {0, 2},
@@ -153,6 +156,7 @@ TEST_F(PackageAssociationEmptyTargetFiltering, MatchingDescriptors)
            std::vector<uint8_t>{0x47, 0x16, 0x00, 0x00}},
           {PLDM_FWUP_VENDOR_DEFINED,
            std::make_tuple("GLACIERDSD", std::vector<uint8_t>{0x10})}},
+         {},
          {}},
     };
     // All the components match for all the devices
@@ -221,6 +225,7 @@ TEST_F(PackageAssociationEmptyTargetFiltering,
            std::vector<uint8_t>{0x47, 0x16, 0x00, 0x00}},
           {PLDM_FWUP_VENDOR_DEFINED,
            std::make_tuple("GLACIERDSD", std::vector<uint8_t>{0x50})}},
+         {},
          {}},
         {1,
          {0, 1},
@@ -233,6 +238,7 @@ TEST_F(PackageAssociationEmptyTargetFiltering,
            std::vector<uint8_t>{0x47, 0x16, 0x00, 0x00}},
           {PLDM_FWUP_VENDOR_DEFINED,
            std::make_tuple("GLACIERDSD", std::vector<uint8_t>{0x50})}},
+         {},
          {}},
         {1,
          {0, 2},
@@ -245,6 +251,7 @@ TEST_F(PackageAssociationEmptyTargetFiltering,
            std::vector<uint8_t>{0x47, 0x16, 0x00, 0x00}},
           {PLDM_FWUP_VENDOR_DEFINED,
            std::make_tuple("GLACIERDSD", std::vector<uint8_t>{0x10})}},
+         {},
          {}},
     };
     // 3 device * 2 components
@@ -280,12 +287,14 @@ class PackageAssociationTargetFiltering : public testing::Test
          "VersionString1",
          {{PLDM_FWUP_IANA_ENTERPRISE_ID,
            std::vector<uint8_t>{0x47, 0x16, 0x00, 0x00}}},
+         {},
          {}},
         {1,
          {0, 2},
          "VersionString2",
          {{PLDM_FWUP_IANA_ENTERPRISE_ID,
            std::vector<uint8_t>{0x47, 0x16, 0x00, 0x01}}},
+         {},
          {}},
     };
 
@@ -343,12 +352,14 @@ TEST_F(PackageAssociationTargetFiltering, MatchingTwoComponents)
          "VersionString1",
          {{PLDM_FWUP_IANA_ENTERPRISE_ID,
            std::vector<uint8_t>{0x47, 0x16, 0x00, 0x00}}},
+         {},
          {}},
         {1,
          {0},
          "VersionString2",
          {{PLDM_FWUP_IANA_ENTERPRISE_ID,
            std::vector<uint8_t>{0x47, 0x16, 0x00, 0x01}}},
+         {},
          {}},
     };
     DeviceUpdaterInfos expectDeviceUpdaterInfos{{eid1, 0}, {eid2, 1}};
@@ -379,6 +390,7 @@ TEST_F(PackageAssociationTargetFiltering, MatchingOneComponent)
          "VersionString2",
          {{PLDM_FWUP_IANA_ENTERPRISE_ID,
            std::vector<uint8_t>{0x47, 0x16, 0x00, 0x01}}},
+         {},
          {}},
     };
     DeviceUpdaterInfos expectDeviceUpdaterInfos{{eid2, 0}};
@@ -422,6 +434,7 @@ class PackageAssociationMultipleDescSameType : public testing::Test
            std::vector<uint8_t>{0x47, 0x16, 0x10, 0x00}},
           {PLDM_FWUP_VENDOR_DEFINED,
            std::make_tuple("GLACIERDSD", std::vector<uint8_t>{0x50})}},
+         {},
          {}},
         {1,
          {0, 2},
@@ -434,6 +447,7 @@ class PackageAssociationMultipleDescSameType : public testing::Test
            std::vector<uint8_t>{0x47, 0x16, 0x00, 0x00}},
           {PLDM_FWUP_VENDOR_DEFINED,
            std::make_tuple("GLACIERDSD", std::vector<uint8_t>{0x10})}},
+         {},
          {}}};
 
     const CompIdentifier compIdentifer1 = 65280;
@@ -499,6 +513,7 @@ TEST_F(PackageAssociationMultipleDescSameType, MultipleDescriptorsMatch)
            std::vector<uint8_t>{0x47, 0x16, 0x10, 0x00}},
           {PLDM_FWUP_VENDOR_DEFINED,
            std::make_tuple("GLACIERDSD", std::vector<uint8_t>{0x50})}},
+         {},
          {}},
         {1,
          {0, 2},
@@ -511,6 +526,7 @@ TEST_F(PackageAssociationMultipleDescSameType, MultipleDescriptorsMatch)
            std::vector<uint8_t>{0x47, 0x16, 0x00, 0x00}},
           {PLDM_FWUP_VENDOR_DEFINED,
            std::make_tuple("GLACIERDSD", std::vector<uint8_t>{0x10})}},
+         {},
          {}},
     };
     // All the components match for all the devices
@@ -578,6 +594,7 @@ TEST_F(PackageAssociationMultipleDescSameType, MultipleDescriptorsNoMatch)
           {PLDM_FWUP_VENDOR_DEFINED,
            std::make_tuple("SKU",
                            std::vector<uint8_t>{0x50, 0x51, 0x52, 0x53})}},
+         {},
          {}},
         {1,
          {0, 2},
@@ -590,6 +607,7 @@ TEST_F(PackageAssociationMultipleDescSameType, MultipleDescriptorsNoMatch)
            std::vector<uint8_t>{0x47, 0x16, 0x00, 0x00}},
           {PLDM_FWUP_VENDOR_DEFINED,
            std::make_tuple("GLACIERDSD", std::vector<uint8_t>{0x10})}},
+         {},
          {}}};
     // All the components match for all the devices
     constexpr TotalComponentUpdates expectTotalComponents = 4;
@@ -623,6 +641,7 @@ TEST_F(PackageAssociationMultipleDescSameType,
           {PLDM_FWUP_VENDOR_DEFINED,
            std::make_tuple("APSKU",
                            std::vector<uint8_t>{0x50, 0x15, 0x00, 0x00})}},
+         {},
          {}}};
 
     constexpr eid eid1 = 53;
@@ -711,6 +730,7 @@ TEST_F(PackageAssociationDuplicateRecordMatch, FirstMatchingRecordWins)
                                 0x75}},
           {PLDM_FWUP_IANA_ENTERPRISE_ID,
            std::vector<uint8_t>{0x47, 0x16, 0x00, 0x00}}},
+         {},
          {}},
         {1,
          {0, 2},
@@ -721,6 +741,7 @@ TEST_F(PackageAssociationDuplicateRecordMatch, FirstMatchingRecordWins)
                                 0x75}},
           {PLDM_FWUP_IANA_ENTERPRISE_ID,
            std::vector<uint8_t>{0x47, 0x16, 0x00, 0x00}}},
+         {},
          {}},
     };
 
@@ -766,6 +787,7 @@ TEST_F(PackageAssociationDuplicateRecordMatch,
                                 0x75}},
           {PLDM_FWUP_IANA_ENTERPRISE_ID,
            std::vector<uint8_t>{0x47, 0x16, 0x00, 0x00}}},
+         {},
          {}},
         {1,
          {0, 2},
@@ -776,6 +798,7 @@ TEST_F(PackageAssociationDuplicateRecordMatch,
                                 0x75}},
           {PLDM_FWUP_IANA_ENTERPRISE_ID,
            std::vector<uint8_t>{0x47, 0x16, 0x00, 0x00}}},
+         {},
          {}},
         {1,
          {0, 2},
@@ -786,6 +809,7 @@ TEST_F(PackageAssociationDuplicateRecordMatch,
                                 0x75}},
           {PLDM_FWUP_IANA_ENTERPRISE_ID,
            std::vector<uint8_t>{0x47, 0x16, 0x00, 0x01}}},
+         {},
          {}},
     };
 
@@ -854,6 +878,7 @@ TEST_F(PackageAssociationTargetFiltering,
          "VersionString1",
          {{PLDM_FWUP_IANA_ENTERPRISE_ID,
            std::vector<uint8_t>{0x47, 0x16, 0x00, 0x00}}},
+         {},
          {}},
     };
     std::vector<sdbusplus::object_path> targets{

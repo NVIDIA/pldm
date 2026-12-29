@@ -93,6 +93,7 @@ class DeviceUpdaterTest : public testing::Test
               std::vector<uint8_t>{0x16, 0x20, 0x23, 0xC9, 0x3E, 0xC5, 0x41,
                                    0x15, 0x95, 0xF4, 0x48, 0x70, 0x1D, 0x49,
                                    0xD6, 0x75}}},
+            {},
             {}};
         compImageInfos = {
             {10, 100, 0xFFFFFFFF, 0, 0, 139, 1024, "VersionString3"}};
@@ -394,7 +395,11 @@ TEST_F(
     DeviceUpdaterTest,
     processRequestDownstreamDeviceUpdateResponseDecodeFailureLeavesCompletionToCaller)
 {
-    constexpr std::array<uint8_t, sizeof(pldm_msg_hdr)> resp{0x0A, 0x05, 0x20};
+    // The response claims no payload. libpldm looks at the completion code
+    // byte before it checks the length, so the buffer holds that byte: a
+    // header-only buffer would have it read past the array.
+    constexpr std::array<uint8_t, sizeof(pldm_msg_hdr) + 1> resp{
+        0x0A, 0x05, 0x20, PLDM_SUCCESS};
 
     auto responseMsg = reinterpret_cast<const pldm_msg*>(resp.data());
 
@@ -432,6 +437,7 @@ TEST_F(DeviceUpdaterTest, private_method_sendPassCompTableRequest_PLDM_START)
           std::vector<uint8_t>{0x16, 0x20, 0x23, 0xC9, 0x3E, 0xC5, 0x41, 0x15,
                                0x95, 0xF4, 0x48, 0x70, 0x1D, 0x49, 0xD6,
                                0x75}}},
+        {},
         {}};
 
     EXPECT_NO_THROW({

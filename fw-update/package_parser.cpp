@@ -39,12 +39,84 @@ namespace fw_update
 using InternalFailure =
     sdbusplus::xyz::openbmc_project::Common::Error::InternalFailure;
 
+namespace
+{
+
+/** @brief Bounds-checked little-endian field readers over a byte range,
+ *         used by parseDownstreamIdentificationArea(). libpldm has no
+ *         flat decode entry point for DSP0267 Table 5 (only the newer
+ *         iterator-based struct pldm_package API, which this class's
+ *         flat-decode style predates), so this area is read directly. The
+ *         firmware device record parser reads ReferenceManifestLength with
+ *         readU32(). */
+uint8_t readU8(const uint8_t* base, size_t recLen, size_t& pos)
+{
+    if (pos + sizeof(uint8_t) > recLen)
+    {
+        throw sdbusplus::xyz::openbmc_project::Common::Error::InternalFailure();
+    }
+    return base[pos++];
+}
+
+uint16_t readU16(const uint8_t* base, size_t recLen, size_t& pos)
+{
+    if (pos + sizeof(uint16_t) > recLen)
+    {
+        throw sdbusplus::xyz::openbmc_project::Common::Error::InternalFailure();
+    }
+    uint16_t value = le16toh(base[pos] | (base[pos + 1] << 8));
+    pos += sizeof(uint16_t);
+    return value;
+}
+
+uint32_t readU32(const uint8_t* base, size_t recLen, size_t& pos)
+{
+    if (pos + sizeof(uint32_t) > recLen)
+    {
+        throw sdbusplus::xyz::openbmc_project::Common::Error::InternalFailure();
+    }
+    uint32_t value = le32toh(static_cast<uint32_t>(base[pos]) |
+                             (static_cast<uint32_t>(base[pos + 1]) << 8) |
+                             (static_cast<uint32_t>(base[pos + 2]) << 16) |
+                             (static_cast<uint32_t>(base[pos + 3]) << 24));
+    pos += sizeof(uint32_t);
+    return value;
+}
+
+/** @brief Advance pos past a byte range of the given length, throwing if it
+ *         would run past recLen. Returns a variable_field over that range. */
+variable_field readBytes(const uint8_t* base, size_t recLen, size_t& pos,
+                         size_t len)
+{
+    if (pos + len > recLen)
+    {
+        throw sdbusplus::xyz::openbmc_project::Common::Error::InternalFailure();
+    }
+    variable_field field{base + pos, len};
+    pos += len;
+    return field;
+}
+
+} // namespace
+
 Descriptors PackageParser::parseRecordDescriptors(
     uint8_t descriptorCount, variable_field& recordDescriptors)
 {
     Descriptors descriptors{};
-    while (descriptorCount-- && (recordDescriptors.length > 0))
+    for (; descriptorCount > 0; descriptorCount--)
     {
+        // DescriptorCount has to match the descriptor area exactly. Running
+        // out of bytes before DescriptorCount descriptors is a malformed
+        // record, not a shorter descriptor list. The opposite case, bytes
+        // left over after them, is rejected in parseFDIdentificationArea().
+        if (recordDescriptors.length == 0)
+        {
+            error(
+                "Record has '{MISSING}' fewer descriptors than DescriptorCount",
+                "MISSING", descriptorCount);
+            throw InternalFailure();
+        }
+
         uint16_t descriptorType = 0;
         variable_field descriptorData{};
 
@@ -153,76 +225,55 @@ size_t PackageParser::parseFDIdentificationArea(
             }
         }
 
+        // libpldm bounds the record by RecordLength and requires its fields
+        // to consume it exactly; the descriptors take what is left before
+        // FirmwareDevicePackageData. Bytes left over after DescriptorCount
+        // descriptors are the one inconsistency it cannot see, so they are
+        // rejected here instead of being read as nothing.
+        if (recordDescriptors.length != 0)
+        {
+            error(
+                "Firmware device ID record has '{LENGTH}' bytes left after its '{COUNT}' descriptors",
+                "LENGTH", recordDescriptors.length, "COUNT",
+                deviceIdRecHeader.descriptor_count);
+            throw InternalFailure();
+        }
+
+        // ReferenceManifestData is the last field of the record, after
+        // FirmwareDevicePackageData (DSP0267 v1.3.0, format revision 4).
+        // libpldm checks its length against RecordLength, but its flat
+        // decoder does not return the field, so the bytes are taken from
+        // the end of the record. ReferenceManifestLength follows the fixed
+        // fields. The position relies on libpldm's check, as the other
+        // fields of the record do.
+        FirmwareDeviceReferenceManifest referenceManifest;
+        if (formatVersion >= PLDM_PACKAGE_HEADER_FORMAT_REVISION_FR04H)
+        {
+            const uint8_t* record = pkgHdr.data() + offset;
+            const size_t recordLength = deviceIdRecHeader.record_length;
+            size_t pos = sizeof(pldm_firmware_device_id_record);
+            const size_t manifestLength = readU32(record, recordLength, pos);
+            if (manifestLength != 0)
+            {
+                referenceManifest.emplace(
+                    record + recordLength - manifestLength,
+                    record + recordLength);
+            }
+        }
+
         fwDeviceIDRecords.emplace_back(std::make_tuple(
             deviceUpdateOptionFlags, componentsList,
             utils::toString(compImageSetVersionStr), std::move(descriptors),
             FirmwareDevicePackageData{
                 fwDevicePkgData.ptr,
-                fwDevicePkgData.ptr + fwDevicePkgData.length}));
+                fwDevicePkgData.ptr + fwDevicePkgData.length},
+            std::move(referenceManifest)));
         offset += deviceIdRecHeader.record_length;
         pkgHdrRemainingSize -= deviceIdRecHeader.record_length;
     }
 
     return offset;
 }
-
-namespace
-{
-
-/** @brief Bounds-checked little-endian field readers over a byte range,
- *         used by parseDownstreamIdentificationArea() below. libpldm has no
- *         flat decode entry point for DSP0267 Table 5 (only the newer
- *         iterator-based struct pldm_package API, which this class's
- *         flat-decode style predates), so this area is read directly. */
-uint8_t readU8(const uint8_t* base, size_t recLen, size_t& pos)
-{
-    if (pos + sizeof(uint8_t) > recLen)
-    {
-        throw sdbusplus::xyz::openbmc_project::Common::Error::InternalFailure();
-    }
-    return base[pos++];
-}
-
-uint16_t readU16(const uint8_t* base, size_t recLen, size_t& pos)
-{
-    if (pos + sizeof(uint16_t) > recLen)
-    {
-        throw sdbusplus::xyz::openbmc_project::Common::Error::InternalFailure();
-    }
-    uint16_t value = le16toh(base[pos] | (base[pos + 1] << 8));
-    pos += sizeof(uint16_t);
-    return value;
-}
-
-uint32_t readU32(const uint8_t* base, size_t recLen, size_t& pos)
-{
-    if (pos + sizeof(uint32_t) > recLen)
-    {
-        throw sdbusplus::xyz::openbmc_project::Common::Error::InternalFailure();
-    }
-    uint32_t value = le32toh(static_cast<uint32_t>(base[pos]) |
-                             (static_cast<uint32_t>(base[pos + 1]) << 8) |
-                             (static_cast<uint32_t>(base[pos + 2]) << 16) |
-                             (static_cast<uint32_t>(base[pos + 3]) << 24));
-    pos += sizeof(uint32_t);
-    return value;
-}
-
-/** @brief Advance pos past a byte range of the given length, throwing if it
- *         would run past recLen. Returns a variable_field over that range. */
-variable_field readBytes(const uint8_t* base, size_t recLen, size_t& pos,
-                         size_t len)
-{
-    if (pos + len > recLen)
-    {
-        throw sdbusplus::xyz::openbmc_project::Common::Error::InternalFailure();
-    }
-    variable_field field{base + pos, len};
-    pos += len;
-    return field;
-}
-
-} // namespace
 
 size_t PackageParser::parseDownstreamIdentificationArea(
     DownstreamDeviceIDRecordCount downstreamDeviceIdRecCount,
