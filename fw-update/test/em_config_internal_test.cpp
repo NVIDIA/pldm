@@ -40,8 +40,8 @@ namespace pldm::utils
 
 /** @brief Serves canned mapper/property responses to the em_config unit.
  *
- *  getSubtree returns (or throws) a configurable response.
- *  getDbusPropertiesVariant is keyed by "<objPath>|<interface>"; a missing
+ *  getEmSubtree returns (or throws) a configurable response.
+ *  getEmProperties is keyed by "<objPath>|<interface>"; a missing
  *  key throws, which is also how the Components<N> probe loop terminates.
  */
 class EmConfigTestDBusHandler : public DBusHandler
@@ -51,6 +51,7 @@ class EmConfigTestDBusHandler : public DBusHandler
     {
         subtreeResponse().clear();
         throwGetSubtree() = false;
+        reachable() = true;
         propsByKey().clear();
         propertyByKey().clear();
     }
@@ -63,6 +64,16 @@ class EmConfigTestDBusHandler : public DBusHandler
     static void setThrowGetSubtree(bool value)
     {
         throwGetSubtree() = value;
+    }
+
+    static void setReachable(bool value)
+    {
+        reachable() = value;
+    }
+
+    bool emReachable() const override
+    {
+        return reachable();
     }
 
     static void setProps(const std::string& objPath, const std::string& intf,
@@ -80,19 +91,18 @@ class EmConfigTestDBusHandler : public DBusHandler
         propertyByKey()[objPath + "|" + intf + "|" + prop] = value;
     }
 
-    GetSubTreeResponse getSubtree(
+    GetSubTreeResponse getEmSubtree(
         const std::string&, int, const std::vector<std::string>&) const override
     {
         if (throwGetSubtree())
         {
-            throw sdbusplus::exception::SdBusError(EIO, "mock getSubtree");
+            throw sdbusplus::exception::SdBusError(EIO, "mock getEmSubtree");
         }
         return subtreeResponse();
     }
 
-    PropertyMap getDbusPropertiesVariant(
-        const char* /*serviceName*/, const char* objPath,
-        const char* dbusInterface) const override
+    PropertyMap getEmProperties(const char* objPath,
+                                const char* dbusInterface) const override
     {
         auto it = propsByKey().find(
             std::string(objPath) + "|" + std::string(dbusInterface));
@@ -101,6 +111,13 @@ class EmConfigTestDBusHandler : public DBusHandler
             throw sdbusplus::exception::SdBusError(EIO, "mock GetAll");
         }
         return it->second;
+    }
+
+    PropertyValue getDbusPropertyVariant(
+        const char* /*service*/, const char* objPath, const char* dbusProp,
+        const char* dbusInterface) const override
+    {
+        return getDbusPropertyVariant(objPath, dbusProp, dbusInterface);
     }
 
     PropertyValue getDbusPropertyVariant(
@@ -122,6 +139,12 @@ class EmConfigTestDBusHandler : public DBusHandler
     {
         static GetSubTreeResponse response{};
         return response;
+    }
+
+    static bool& reachable()
+    {
+        static bool value = true;
+        return value;
     }
 
     static bool& throwGetSubtree()
@@ -656,12 +679,20 @@ TEST_F(EmConfigInternalTest, fetchExcludedInventorySubtreeThrowIsEmpty)
     // Platforms needing no opt-out publish no exclusion config at all, which
     // surfaces as a GetSubTree error: nothing is excluded.
     EmConfigTestDBusHandler::setThrowGetSubtree(true);
-    EXPECT_TRUE(em_config::fetchExcludedInventory().empty());
+    EXPECT_TRUE(em_config::fetchExcludedInventory()->empty());
+}
+
+TEST_F(EmConfigInternalTest, fetchExcludedInventoryUnreachableIsNotAnAnswer)
+{
+    // An empty answer while entity-manager cannot be read is not "nothing
+    // excluded": the caller must not keep it.
+    EmConfigTestDBusHandler::setReachable(false);
+    EXPECT_FALSE(em_config::fetchExcludedInventory().has_value());
 }
 
 TEST_F(EmConfigInternalTest, fetchExcludedInventoryNoConfigIsEmpty)
 {
-    EXPECT_TRUE(em_config::fetchExcludedInventory().empty());
+    EXPECT_TRUE(em_config::fetchExcludedInventory()->empty());
 }
 
 TEST_F(EmConfigInternalTest, fetchExcludedInventoryUnionsAcrossObjects)
@@ -691,7 +722,7 @@ TEST_F(EmConfigInternalTest, fetchExcludedInventoryUnionsAcrossObjects)
           std::vector<std::string>{"/inv/dev57", "/inv/dev58"}}});
 
     EXPECT_EQ(
-        em_config::fetchExcludedInventory(),
+        *em_config::fetchExcludedInventory(),
         ExcludedInventoryPaths({"/inv/dev56", "/inv/dev57", "/inv/dev58"}));
 }
 
@@ -712,7 +743,7 @@ TEST_F(EmConfigInternalTest, fetchExcludedInventoryRejectsUnusableEntries)
         "/em/scalar", em_config::pldmExclusionIntf,
         {{"ExcludedInventory", std::string("/inv/dev58")}});
 
-    EXPECT_EQ(em_config::fetchExcludedInventory(),
+    EXPECT_EQ(*em_config::fetchExcludedInventory(),
               ExcludedInventoryPaths({"/inv/dev57"}));
 }
 
@@ -785,6 +816,26 @@ TEST_F(EmConfigInternalTest, isExcludedInventoryMatchesBareDeviceName)
 
     const ExcludedInventoryPaths otherName{"BF4_1", "BlueField_0"};
     EXPECT_FALSE(em_config::isExcludedInventory(otherName, 56, 1));
+}
+
+TEST_F(EmConfigInternalTest, isExcludedPathMatchesPathOrLastSegment)
+{
+    const ExcludedInventoryPaths excluded{"/inv/dev56", "BF4_0"};
+    EXPECT_TRUE(em_config::isExcludedPath(excluded, "/inv/dev56"));
+    EXPECT_TRUE(em_config::isExcludedPath(excluded, "/inv/chassis/BF4_0"));
+    EXPECT_FALSE(em_config::isExcludedPath(excluded, "/inv/chassis/BF4_1"));
+    EXPECT_FALSE(em_config::isExcludedPath({}, "/inv/dev56"));
+}
+
+TEST_F(EmConfigInternalTest,
+       isExcludedInventoryReadsNothingWhenNothingIsExcluded)
+{
+    // the mock throws on a key it has not got, which reads as unresolved
+    // too: so, to tell a read from none, serve one that would exclude
+    EmConfigTestDBusHandler::setProperty(
+        endpointPath, em_config::associationDefinitionsIntf, "Associations",
+        AssociationList{{"configured_by", "configures", "/inv/dev56"}});
+    EXPECT_FALSE(em_config::isExcludedInventory({}, 56, 1));
 }
 
 TEST_F(EmConfigInternalTest,

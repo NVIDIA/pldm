@@ -62,6 +62,14 @@ class GetManagedObject
 class MockdBusHandler : public pldm::utils::DBusHandler
 {
   public:
+    /** @brief what emReachable() answers */
+    bool reachable = true;
+
+    bool emReachable() const override
+    {
+        return reachable;
+    }
+
     MOCK_METHOD(std::string, getService, (const char*, const char*),
                 (const override));
 
@@ -73,6 +81,14 @@ class MockdBusHandler : public pldm::utils::DBusHandler
     MOCK_METHOD(pldm::utils::PropertyValue, getDbusPropertyVariant,
                 (const char*, const char*, const char*), (const override));
 
+    // reading from a known service is the same read for the tests
+    pldm::utils::PropertyValue getDbusPropertyVariant(
+        const char* /*service*/, const char* objPath, const char* dbusProp,
+        const char* dbusInterface) const override
+    {
+        return getDbusPropertyVariant(objPath, dbusProp, dbusInterface);
+    }
+
     MOCK_METHOD(pldm::utils::GetSubTreeResponse, getSubtree,
                 (const std::string&, int, const std::vector<std::string>&),
                 (const override));
@@ -81,9 +97,21 @@ class MockdBusHandler : public pldm::utils::DBusHandler
                 (const std::string&, int, const std::vector<std::string>&),
                 (const override));
 
-    MOCK_METHOD(pldm::utils::GetAssociatedSubTreeResponse, getAssociatedSubTree,
-                (const sdbusplus::object_path&, const sdbusplus::object_path&,
-                 int, const std::vector<std::string>&),
+    MOCK_METHOD(pldm::utils::GetSubTreeResponse, getDirectSubtree,
+                (const char*, const std::string&,
+                 const std::vector<std::string>&),
+                (const override));
+
+    MOCK_METHOD(pldm::utils::GetSubTreeResponse, getEmSubtree,
+                (const std::string&, int, const std::vector<std::string>&),
+                (const override));
+
+    MOCK_METHOD(pldm::utils::PropertyMap, getEmProperties,
+                (const char*, const char*), (const override));
+
+    MOCK_METHOD(pldm::utils::GetAssociatedSubTreeResponse, getEmConfiguredBy,
+                (const std::string&, const std::string&, int,
+                 const std::vector<std::string>&),
                 (const override));
 
     MOCK_METHOD(pldm::utils::PropertyMap, getDbusPropertiesVariant,

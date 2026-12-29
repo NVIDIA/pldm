@@ -61,26 +61,29 @@ class EmDeviceDevices : public ::testing::Test
     {
         props = std::move(properties);
         others[nvDeviceIntf] = paths;
-        EXPECT_CALL(dbus, getSubtree(_, _, _))
-            .WillRepeatedly(Invoke([others](const std::string&, int,
-                                            const std::vector<std::string>& i) {
-                auto it = i.empty() ? others.end() : others.find(i.front());
-                if (it == others.end())
+        // entity-manager records come from entity-manager, anything else (the
+        // Inventory.Item objects) from the ObjectMapper
+        auto subtree = [others](const std::string&, int,
+                                const std::vector<std::string>& i) {
+            auto it = i.empty() ? others.end() : others.find(i.front());
+            if (it == others.end())
+            {
+                return pldm::utils::GetSubTreeResponse{};
+            }
+            return subtreeOf(it->second, it->first);
+        };
+        EXPECT_CALL(dbus, getEmSubtree(_, _, _))
+            .WillRepeatedly(Invoke(subtree));
+        EXPECT_CALL(dbus, getSubtree(_, _, _)).WillRepeatedly(Invoke(subtree));
+        EXPECT_CALL(dbus, getEmProperties(_, _))
+            .WillRepeatedly(Invoke([this](const char* path, const char* intf) {
+                auto it = props.find(std::string(path) + "|" + intf);
+                if (it == props.end())
                 {
-                    return pldm::utils::GetSubTreeResponse{};
+                    throw std::runtime_error("no such interface");
                 }
-                return subtreeOf(it->second, it->first);
+                return it->second;
             }));
-        EXPECT_CALL(dbus, getDbusPropertiesVariant(_, _, _))
-            .WillRepeatedly(
-                Invoke([this](const char*, const char* path, const char* intf) {
-                    auto it = props.find(std::string(path) + "|" + intf);
-                    if (it == props.end())
-                    {
-                        throw std::runtime_error("no such interface");
-                    }
-                    return it->second;
-                }));
     }
 
     MockdBusHandler dbus;
@@ -667,18 +670,17 @@ TEST(EmDevicePldmDevice, readsTheRecordThroughTheGivenBus)
           {"4", uint64_t{1}}}}};
 
     MockdBusHandler dbus;
-    EXPECT_CALL(dbus, getSubtree(_, _, _))
+    EXPECT_CALL(dbus, getEmSubtree(_, _, _))
         .WillRepeatedly(Return(subtreeOf({path}, pldmDeviceIntf)));
-    EXPECT_CALL(dbus, getDbusPropertiesVariant(_, _, _))
-        .WillRepeatedly(
-            Invoke([&props](const char*, const char* p, const char* intf) {
-                auto it = props.find(std::string(p) + "|" + intf);
-                if (it == props.end())
-                {
-                    throw std::runtime_error("no such interface");
-                }
-                return it->second;
-            }));
+    EXPECT_CALL(dbus, getEmProperties(_, _))
+        .WillRepeatedly(Invoke([&props](const char* p, const char* intf) {
+            auto it = props.find(std::string(p) + "|" + intf);
+            if (it == props.end())
+            {
+                throw std::runtime_error("no such interface");
+            }
+            return it->second;
+        }));
 
     auto record = pldmDevice("HGX_CPU_0", dbus);
     ASSERT_TRUE(record);

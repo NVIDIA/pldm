@@ -6,11 +6,18 @@
 #include <libpldm/pldm.h>
 
 #include <sdbusplus/bus/match.hpp>
+#include <sdeventplus/clock.hpp>
+#include <sdeventplus/utility/timer.hpp>
 #include <xyz/openbmc_project/Common/UUID/common.hpp>
 #include <xyz/openbmc_project/MCTP/Endpoint/client.hpp>
 
+#include <functional>
 #include <initializer_list>
+#include <map>
+#include <memory>
 #include <optional>
+#include <set>
+#include <string>
 #include <vector>
 
 using MCTPEndpoint = sdbusplus::common::xyz::openbmc_project::mctp::Endpoint;
@@ -109,19 +116,12 @@ class MctpDiscovery
      *  @param[in] list - initializer list to the MctpDiscoveryHandlerIntf
      *  @param[in] staticEidTablePath - Path to Static EID Table file
      *  @param[in] dbusHandler - D-Bus handler for discovery lookups
-     *  @param[in] retryBackoffOverride - optional mapper-retry backoff
-     *             schedule. When non-empty, replaces the production
-     *             retryBackoff member before any mapper call is made by the
-     *             constructor. Used by tests to shrink retry latency. An
-     *             empty vector means "use the default production schedule".
      */
     explicit MctpDiscovery(
         sdbusplus::bus_t& bus,
         std::initializer_list<MctpDiscoveryHandlerIntf*> list,
         const std::filesystem::path& staticEidTablePath = STATIC_EID_TABLE_PATH,
-        pldm::utils::DBusHandlerInterface& dbusHandler = defaultDbusHandler(),
-        const std::vector<std::chrono::milliseconds>& retryBackoffOverride =
-            {});
+        pldm::utils::DBusHandlerInterface& dbusHandler = defaultDbusHandler());
 
     /** @brief reference to the systemd bus */
     sdbusplus::bus_t& bus;
@@ -198,6 +198,30 @@ class MctpDiscovery
      */
     void onMctpReactorConfigured(sdbusplus::message_t& msg);
 
+    /** @brief Create the inventory of the endpoint at @p path, which
+     *         mctpreactor has configured, unless it exists. A lookup that
+     *         fails is tried again at the next entity-manager change. */
+    void discoverConfiguredEndpoint(const std::string& path);
+
+    /** @brief List mctpreactor's configured endpoints and discover each. */
+    void rediscoverConfigured();
+
+    /** @brief Run @p retry once per @p key at the next entity-manager
+     *         change or after a growing delay, whichever comes first. The
+     *         delay applies to the first maxTimedRetries runs of the
+     *         timer; after that only an entity-manager change retries. */
+    void retryOnEmChange(const std::string& key, std::function<void()> retry);
+
+    using RetryTimer =
+        sdeventplus::utility::Timer<sdeventplus::ClockId::Monotonic>;
+    static constexpr uint8_t maxTimedRetries = 6;
+    static constexpr unsigned maxRetryDelaySeconds = 30;
+
+    std::map<std::string, uint64_t> pendingRetries;
+    uint64_t retryGeneration = 0;
+    std::map<std::string, std::unique_ptr<RetryTimer>> retryTimers;
+    std::map<std::string, uint8_t> retryAttempts;
+
     /** @brief Callback function when MCTP endpoint removedInterface
      * D-Bus signal raised.
      *
@@ -237,21 +261,8 @@ class MctpDiscovery
      *
      *  @param[in] mctpInfoMap - information of discovered MCTP endpoints
      *  and the availability status of each endpoint
-     *  @return true if the mapper call (eventually) succeeded; false if all
-     *          retries failed. On false, mctpInfoMap is unchanged.
      */
-    bool getMctpInfos(std::map<MctpInfo, Availability>& mctpInfoMap);
-
-    /** @brief Mapper-retry backoff schedule (cumulative bound ~9.25s).
-     *
-     *  Used by getMctpInfos and the bus-owner resolve helper. Mutable so the
-     *  TestMctpDiscovery test fixture can substitute a small schedule (e.g.
-     *  five 1ms entries) for fast unit tests. Defaults to the production
-     *  schedule. */
-    std::vector<std::chrono::milliseconds> retryBackoff{
-        std::chrono::milliseconds(50), std::chrono::milliseconds(200),
-        std::chrono::milliseconds(1000), std::chrono::milliseconds(3000),
-        std::chrono::milliseconds(5000)};
+    void getMctpInfos(std::map<MctpInfo, Availability>& mctpInfoMap);
 
     /** @brief Get list of new MctpInfos in addedInterace D-Bus signal message.
      *
@@ -301,10 +312,7 @@ class MctpDiscovery
      *  — configured_by remains authoritative.
      *
      *  Always issues its own GetSubTree(MCTPPath, [MCTPInterface]) rather
-     *  than reusing any earlier capture: on the startup path this runs
-     *  after getMctpInfos()'s per-endpoint searchConfigurationWithRetry
-     *  loop, which can sleep across a retry backoff, so an earlier capture
-     *  could have gone stale by the time this executes.
+     *  than reusing an earlier capture, which may have gone stale.
      *
      *  @param[in,out] mctpInfoMap - discovered endpoint -> availability map
      */
@@ -363,18 +371,6 @@ class MctpDiscovery
      *  @param[in] mctpInfo - information of discovered MCTP endpoint
      */
     bool searchConfigurationFor(MctpInfo& mctpInfo);
-
-    /** @brief searchConfigurationFor with bounded retry/backoff.
-     *
-     *  Both production lookup sites query ObjectMapper for an association
-     *  that is known to exist (the startup enumeration is filtered on it;
-     *  the runtime trigger IS its publication signal), so a miss means the
-     *  mapper has not ingested it yet or is too loaded to answer within the
-     *  D-Bus timeout. Retry on the retryBackoff schedule before giving up.
-     *
-     *  @param[in] mctpInfo - information of discovered MCTP endpoint
-     */
-    bool searchConfigurationWithRetry(MctpInfo& mctpInfo);
 
     /** @brief Remove configuration associated with the removed MCTP endpoint.
      *

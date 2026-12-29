@@ -63,8 +63,12 @@ exclude nothing and behave exactly as before.
 **Assumption:** entity-manager's `PLDMExclusion` configuration is already on
 the bus by the time pldmd handles a newly discovered endpoint (true for the
 normal startup and hot-plug paths, since MCTP discovery only starts once
-ObjectMapper is up). pldmd fetches the exclusion set once and caches it for
-its lifetime, so there is no retry, no watch for a later-published or
+entity-manager has published its configuration). The configuration is read
+from entity-manager itself, not through the ObjectMapper. While
+entity-manager cannot be reached the read is not cached: the exclusion
+set stays unknown and is read again at the next exclusion check. Only a
+readable result is cached for the Manager's lifetime, so once read there
+is no retry, no watch for a later-published or
 withdrawn exclusion, and no retraction of state already discovered before an
 exclusion took effect. An exclusion published or changed after pldmd has
 already handled a given endpoint takes effect only on the next pldmd restart

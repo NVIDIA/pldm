@@ -1,3 +1,4 @@
+#include "common/em_direct.hpp"
 #include "common/test/mocked_utils.hpp"
 #include "common/types.hpp"
 #include "common/utils.hpp"
@@ -9,6 +10,7 @@
 #include <sdbusplus/asio/connection.hpp>
 #include <sdbusplus/asio/object_server.hpp>
 #include <sdbusplus/exception.hpp>
+#include <sdeventplus/event.hpp>
 
 #include <algorithm>
 #include <atomic>
@@ -64,30 +66,16 @@ class TestMctpDiscovery : public ::testing::Test
     {
         d.getAddedMctpInfos(msg, infos);
     }
-    static bool getMctpInfos(pldm::MctpDiscovery& d,
+    static void getMctpInfos(pldm::MctpDiscovery& d,
                              std::map<pldm::MctpInfo, pldm::Availability>& map)
     {
-        return d.getMctpInfos(map);
+        d.getMctpInfos(map);
     }
     static void bindStaticEidConfigurations(
         pldm::MctpDiscovery& d,
         std::map<pldm::MctpInfo, pldm::Availability>& map)
     {
         d.bindStaticEidConfigurations(map);
-    }
-    /** @brief Shrink the mapper-retry backoff for fast unit tests. The
-     *  production schedule is ~9.25s in aggregate; tests use 5×1ms so
-     *  the retry loop adds <10ms to test runtime. */
-    static void setFastRetryBackoff(pldm::MctpDiscovery& d)
-    {
-        d.retryBackoff = std::vector<std::chrono::milliseconds>(
-            5, std::chrono::milliseconds(1));
-    }
-    /** @brief Disable mapper retry entirely (empty schedule). Useful for
-     *  tests that want a single getSubtree call. */
-    static void disableRetry(pldm::MctpDiscovery& d)
-    {
-        d.retryBackoff.clear();
     }
     static std::string getNameFromProperties(
         pldm::MctpDiscovery& d, const pldm::utils::PropertyMap& properties)
@@ -165,13 +153,6 @@ class TrackingMctpHandler : public pldm::MctpDiscoveryHandlerIntf
     pldm::eid lastOfflineEid = 0;
 };
 
-// Fast retry schedule used in unit tests — keeps the bounded-retry loop in
-// getMctpInfos under 10ms total instead of the production ~9s.
-static const std::vector<std::chrono::milliseconds> kFastRetry{
-    std::chrono::milliseconds(1), std::chrono::milliseconds(1),
-    std::chrono::milliseconds(1), std::chrono::milliseconds(1),
-    std::chrono::milliseconds(1)};
-
 static std::unique_ptr<pldm::MctpDiscovery> makeDiscoveryWithMockHandlers(
     MockdBusHandler& mockedDbusHandler,
     std::initializer_list<pldm::MctpDiscoveryHandlerIntf*> handlers)
@@ -183,10 +164,16 @@ static std::unique_ptr<pldm::MctpDiscovery> makeDiscoveryWithMockHandlers(
     EXPECT_CALL(mockedDbusHandler, getSubtree(_, _, _))
         .Times(testing::AnyNumber())
         .WillRepeatedly(testing::Return(pldm::utils::GetSubTreeResponse{}));
+    EXPECT_CALL(mockedDbusHandler, getEmSubtree(_, _, _))
+        .Times(testing::AnyNumber())
+        .WillRepeatedly(testing::Return(pldm::utils::GetSubTreeResponse{}));
+    EXPECT_CALL(mockedDbusHandler, getDirectSubtree(_, _, _))
+        .Times(testing::AnyNumber())
+        .WillRepeatedly(testing::Return(pldm::utils::GetSubTreeResponse{}));
 
     return std::make_unique<pldm::MctpDiscovery>(
         bus, handlers, "/tmp/mctp-discovery-no-static-endpoints.json",
-        mockedDbusHandler, kFastRetry);
+        mockedDbusHandler);
 }
 
 static std::unique_ptr<pldm::MctpDiscovery> makeDiscoveryWithMock(
@@ -822,7 +809,7 @@ TEST(MctpEndpointDiscoveryTest, goodSearchConfigurationFor)
         mockedGetAssociatedSubTreeResponse{
             {mockedDbusPath, {{mockedService, mockedInterfaces}}}};
 
-    EXPECT_CALL(mockedDbusHandler, getAssociatedSubTree(_, _, _, _))
+    EXPECT_CALL(mockedDbusHandler, getEmConfiguredBy(_, _, _, _))
         .WillOnce(testing::Return(mockedGetAssociatedSubTreeResponse));
 
     pldm::utils::PropertyMap mockGetI2CTargetPropertiesResponse{
@@ -830,7 +817,7 @@ TEST(MctpEndpointDiscoveryTest, goodSearchConfigurationFor)
         {"Bus", uint64_t(0)},
         {"Name", std::string("MockedDevice")}};
 
-    EXPECT_CALL(mockedDbusHandler, getDbusPropertiesVariant(_, _, _))
+    EXPECT_CALL(mockedDbusHandler, getEmProperties(_, _))
         .WillOnce(testing::Return(mockGetI2CTargetPropertiesResponse));
 
     auto mctpDiscoveryHandler =
@@ -867,7 +854,7 @@ TEST(MctpEndpointDiscoveryTest, badSearchConfigurationFor)
         mockedGetAssociatedSubTreeResponse{
             {mockedDbusPath, {{mockedService, mockedInterfaces}}}};
 
-    EXPECT_CALL(mockedDbusHandler, getAssociatedSubTree(_, _, _, _))
+    EXPECT_CALL(mockedDbusHandler, getEmConfiguredBy(_, _, _, _))
         .WillOnce(testing::Return(mockedGetAssociatedSubTreeResponse));
 
     pldm::utils::PropertyMap mockGetI2CTargetPropertiesResponse{
@@ -1145,7 +1132,7 @@ TEST(MctpEndpointDiscoveryTest, searchConfigurationEmptySubTree)
 
     pldm::utils::GetAssociatedSubTreeResponse emptyResponse{};
 
-    EXPECT_CALL(mockedDbusHandler, getAssociatedSubTree(_, _, _, _))
+    EXPECT_CALL(mockedDbusHandler, getEmConfiguredBy(_, _, _, _))
         .WillOnce(testing::Return(emptyResponse));
 
     auto mctpDiscoveryHandler =
@@ -1173,7 +1160,7 @@ TEST(MctpEndpointDiscoveryTest, searchConfigurationEmptyServiceMap)
     // Return a subtree with an empty service map
     pldm::utils::GetAssociatedSubTreeResponse response{{mockedDbusPath, {}}};
 
-    EXPECT_CALL(mockedDbusHandler, getAssociatedSubTree(_, _, _, _))
+    EXPECT_CALL(mockedDbusHandler, getEmConfiguredBy(_, _, _, _))
         .WillOnce(testing::Return(response));
 
     auto mctpDiscoveryHandler =
@@ -1201,14 +1188,14 @@ TEST(MctpEndpointDiscoveryTest, searchConfigurationMissingNameProperty)
         mockedGetAssociatedSubTreeResponse{
             {mockedDbusPath, {{mockedService, mockedInterfaces}}}};
 
-    EXPECT_CALL(mockedDbusHandler, getAssociatedSubTree(_, _, _, _))
+    EXPECT_CALL(mockedDbusHandler, getEmConfiguredBy(_, _, _, _))
         .WillOnce(testing::Return(mockedGetAssociatedSubTreeResponse));
 
     // Return properties without "Name" key
     pldm::utils::PropertyMap propsWithoutName{{"Address", uint64_t(0x1)},
                                               {"Bus", uint64_t(0)}};
 
-    EXPECT_CALL(mockedDbusHandler, getDbusPropertiesVariant(_, _, _))
+    EXPECT_CALL(mockedDbusHandler, getEmProperties(_, _))
         .WillOnce(testing::Return(propsWithoutName));
 
     auto mctpDiscoveryHandler =
@@ -1242,11 +1229,11 @@ TEST(MctpEndpointDiscoveryTest, searchConfigurationNameWrongType)
         mockedGetAssociatedSubTreeResponse{
             {mockedDbusPath, {{mockedService, mockedInterfaces}}}};
 
-    EXPECT_CALL(mockedDbusHandler, getAssociatedSubTree(_, _, _, _))
+    EXPECT_CALL(mockedDbusHandler, getEmConfiguredBy(_, _, _, _))
         .WillOnce(testing::Return(mockedGetAssociatedSubTreeResponse));
 
     pldm::utils::PropertyMap badNameProps{{"Name", uint64_t(42)}};
-    EXPECT_CALL(mockedDbusHandler, getDbusPropertiesVariant(_, _, _))
+    EXPECT_CALL(mockedDbusHandler, getEmProperties(_, _))
         .WillOnce(testing::Return(badNameProps));
 
     auto mctpDiscoveryHandler =
@@ -1267,7 +1254,7 @@ TEST(MctpEndpointDiscoveryTest, searchConfigurationExceptionHandling)
     MockdBusHandler mockedDbusHandler;
     pldm::MockManager manager;
 
-    EXPECT_CALL(mockedDbusHandler, getAssociatedSubTree(_, _, _, _))
+    EXPECT_CALL(mockedDbusHandler, getEmConfiguredBy(_, _, _, _))
         .WillOnce(testing::Throw(std::runtime_error("D-Bus error")));
 
     auto mctpDiscoveryHandler =
@@ -1316,12 +1303,12 @@ TEST(MctpEndpointDiscoveryTest, removeConfigsByEid)
         mockedGetAssociatedSubTreeResponse{
             {mockedDbusPath, {{mockedService, mockedInterfaces}}}};
 
-    EXPECT_CALL(mockedDbusHandler, getAssociatedSubTree(_, _, _, _))
+    EXPECT_CALL(mockedDbusHandler, getEmConfiguredBy(_, _, _, _))
         .WillOnce(testing::Return(mockedGetAssociatedSubTreeResponse));
 
     pldm::utils::PropertyMap mockProps{{"Name", std::string("TestDevice")}};
 
-    EXPECT_CALL(mockedDbusHandler, getDbusPropertiesVariant(_, _, _))
+    EXPECT_CALL(mockedDbusHandler, getEmProperties(_, _))
         .WillOnce(testing::Return(mockProps));
 
     auto mctpDiscoveryHandler =
@@ -1359,11 +1346,11 @@ TEST(MctpEndpointDiscoveryTest, removeConfigsNoMatchingEid)
         mockedGetAssociatedSubTreeResponse{
             {mockedDbusPath, {{mockedService, mockedInterfaces}}}};
 
-    EXPECT_CALL(mockedDbusHandler, getAssociatedSubTree(_, _, _, _))
+    EXPECT_CALL(mockedDbusHandler, getEmConfiguredBy(_, _, _, _))
         .WillOnce(testing::Return(mockedGetAssociatedSubTreeResponse));
 
     pldm::utils::PropertyMap mockProps{{"Name", std::string("TestDevice2")}};
-    EXPECT_CALL(mockedDbusHandler, getDbusPropertiesVariant(_, _, _))
+    EXPECT_CALL(mockedDbusHandler, getEmProperties(_, _))
         .WillOnce(testing::Return(mockProps));
 
     auto mctpDiscoveryHandler =
@@ -1911,11 +1898,11 @@ TEST(MctpEndpointDiscoveryTest, constructorUsesInjectedDbusHandler)
     auto& bus = mockedDbusHandler.getBus();
     pldm::MockManager manager;
 
-    EXPECT_CALL(mockedDbusHandler, getSubtree(pldm::MCTPPath, 0, _))
+    EXPECT_CALL(mockedDbusHandler, getDirectSubtree(_, pldm::MCTPPath, _))
         .Times(1)
         .WillRepeatedly(testing::Return(pldm::utils::GetSubTreeResponse{}));
     EXPECT_CALL(mockedDbusHandler,
-                getSubtree("/xyz/openbmc_project/inventory", 0, _))
+                getEmSubtree("/xyz/openbmc_project/inventory", 0, _))
         .WillOnce(testing::Return(pldm::utils::GetSubTreeResponse{}));
 
     auto disc = std::make_unique<pldm::MctpDiscovery>(
@@ -2314,10 +2301,11 @@ TEST(MctpEndpointDiscoveryTest, getMctpInfosWithEndpoints)
     pldm::utils::GetSubTreeResponse subtree{
         {epPath, {{svc, {"xyz.openbmc_project.MCTP.Endpoint"}}}}};
 
-    EXPECT_CALL(mockedDbusHandler, getSubtree(pldm::MCTPPath, 0, _))
+    EXPECT_CALL(mockedDbusHandler, getDirectSubtree(_, pldm::MCTPPath, _))
         .WillOnce(testing::Return(subtree));
 
-    // Mock getDbusPropertiesVariant: first for MCTP.Endpoint, then for UUID
+    // Mock getDbusPropertiesVariant: first for MCTP.Endpoint, then for UUID;
+    // the configured device's properties come from entity-manager
     pldm::utils::PropertyMap epProps{
         {"NetworkId", uint32_t(1)},
         {"EID", uint8_t(10)},
@@ -2330,7 +2318,8 @@ TEST(MctpEndpointDiscoveryTest, getMctpInfosWithEndpoints)
 
     EXPECT_CALL(mockedDbusHandler, getDbusPropertiesVariant(_, _, _))
         .WillOnce(testing::Return(epProps))
-        .WillOnce(testing::Return(uuidProps))
+        .WillOnce(testing::Return(uuidProps));
+    EXPECT_CALL(mockedDbusHandler, getEmProperties(_, _))
         .WillOnce(testing::Return(targetProps));
 
     // Mock getDbusPropertyVariant: first for BindingType, then for Connectivity
@@ -2341,7 +2330,7 @@ TEST(MctpEndpointDiscoveryTest, getMctpInfosWithEndpoints)
         .WillOnce(testing::Return(bindingVal))
         .WillOnce(testing::Return(connVal));
 
-    // Mock getAssociatedSubTree for searchConfigurationFor (empty = no config)
+    // Mock getEmConfiguredBy for searchConfigurationFor (empty = no config)
     constexpr auto mockedDbusPath =
         "/xyz/openbmc_project/inventory/system/board/Mocked_Board/Device";
     constexpr auto mockedService = "xyz.openbmc_project.EntityManager";
@@ -2349,7 +2338,7 @@ TEST(MctpEndpointDiscoveryTest, getMctpInfosWithEndpoints)
         "xyz.openbmc_project.Configuration.MCTPI2CTarget"};
     pldm::utils::GetAssociatedSubTreeResponse assocResponse{
         {mockedDbusPath, {{mockedService, mockedInterfaces}}}};
-    EXPECT_CALL(mockedDbusHandler, getAssociatedSubTree(_, _, _, _))
+    EXPECT_CALL(mockedDbusHandler, getEmConfiguredBy(_, _, _, _))
         .WillOnce(testing::Return(assocResponse));
 
     std::map<pldm::MctpInfo, pldm::Availability> mctpInfoMap;
@@ -2366,32 +2355,6 @@ TEST(MctpEndpointDiscoveryTest, getMctpInfosWithEndpoints)
     EXPECT_TRUE(it->second);                            // Available
 }
 
-TEST(MctpEndpointDiscoveryTest, getMctpInfosSubtreeException)
-{
-    MockdBusHandler mockedDbusHandler;
-    pldm::MockManager manager;
-
-    auto disc = makeDiscoveryWithMock(mockedDbusHandler, &manager);
-    // getMctpInfos retries a bounded number of times on mapper failure;
-    // shrink the schedule so the explicit getMctpInfos call below exits in
-    // milliseconds, not ~9s.
-    TestMctpDiscovery::setFastRetryBackoff(*disc);
-
-    EXPECT_CALL(mockedDbusHandler, getSubtree(_, _, _))
-        .Times(testing::AtLeast(1))
-        .WillRepeatedly(
-            [](const std::string&, int, const std::vector<std::string>&)
-                -> pldm::utils::GetSubTreeResponse {
-                throw sdbusplus::exception::SdBusError(EINVAL, "mock");
-            });
-
-    std::map<pldm::MctpInfo, pldm::Availability> mctpInfoMap;
-    TestMctpDiscovery::getMctpInfos(*disc, mctpInfoMap);
-
-    EXPECT_TRUE(mctpInfoMap.empty());
-    EXPECT_TRUE(disc->enableMatches.empty());
-}
-
 TEST(MctpEndpointDiscoveryTest, getMctpInfosDuplicatePathNoDuplicateMatch)
 {
     MockdBusHandler mockedDbusHandler;
@@ -2404,7 +2367,7 @@ TEST(MctpEndpointDiscoveryTest, getMctpInfosDuplicatePathNoDuplicateMatch)
     pldm::utils::GetSubTreeResponse subtree{
         {epPath, {{svc, {"xyz.openbmc_project.MCTP.Endpoint"}}}}};
 
-    EXPECT_CALL(mockedDbusHandler, getSubtree(pldm::MCTPPath, 0, _))
+    EXPECT_CALL(mockedDbusHandler, getDirectSubtree(_, pldm::MCTPPath, _))
         .Times(2)
         .WillRepeatedly(testing::Return(subtree));
 
@@ -2420,9 +2383,10 @@ TEST(MctpEndpointDiscoveryTest, getMctpInfosDuplicatePathNoDuplicateMatch)
     EXPECT_CALL(mockedDbusHandler, getDbusPropertiesVariant(_, _, _))
         .WillOnce(testing::Return(epProps))
         .WillOnce(testing::Return(uuidProps))
-        .WillOnce(testing::Return(targetProps))
         .WillOnce(testing::Return(epProps))
-        .WillOnce(testing::Return(uuidProps))
+        .WillOnce(testing::Return(uuidProps));
+    EXPECT_CALL(mockedDbusHandler, getEmProperties(_, _))
+        .WillOnce(testing::Return(targetProps))
         .WillOnce(testing::Return(targetProps));
 
     pldm::utils::PropertyValue bindingVal = std::string("MctpOverSMBus");
@@ -2440,7 +2404,7 @@ TEST(MctpEndpointDiscoveryTest, getMctpInfosDuplicatePathNoDuplicateMatch)
         "xyz.openbmc_project.Configuration.MCTPI2CTarget"};
     pldm::utils::GetAssociatedSubTreeResponse assocResponse{
         {mockedDbusPath, {{mockedService, mockedInterfaces}}}};
-    EXPECT_CALL(mockedDbusHandler, getAssociatedSubTree(_, _, _, _))
+    EXPECT_CALL(mockedDbusHandler, getEmConfiguredBy(_, _, _, _))
         .Times(2)
         .WillRepeatedly(testing::Return(assocResponse));
 
@@ -2466,7 +2430,7 @@ TEST(MctpEndpointDiscoveryTest, getMctpInfosNonPldmType)
     pldm::utils::GetSubTreeResponse subtree{
         {epPath, {{svc, {"xyz.openbmc_project.MCTP.Endpoint"}}}}};
 
-    EXPECT_CALL(mockedDbusHandler, getSubtree(pldm::MCTPPath, 0, _))
+    EXPECT_CALL(mockedDbusHandler, getDirectSubtree(_, pldm::MCTPPath, _))
         .WillOnce(testing::Return(subtree));
 
     // Endpoint with no PLDM type (type 0 only, not 1)
@@ -2537,9 +2501,9 @@ TEST(MctpEndpointDiscoveryTest, getAddedMctpInfosFullPath)
     sd_bus_message_seal(msg.get(), 0, 0);
     sd_bus_message_rewind(msg.get(), true);
 
-    // Mock getAssociatedSubTree for searchConfigurationFor (empty = no config)
+    // Mock getEmConfiguredBy for searchConfigurationFor (empty = no config)
     pldm::utils::GetAssociatedSubTreeResponse emptyAssocResponse{};
-    EXPECT_CALL(mockedDbusHandler, getAssociatedSubTree(_, _, _, _))
+    EXPECT_CALL(mockedDbusHandler, getEmConfiguredBy(_, _, _, _))
         .WillOnce(testing::Return(emptyAssocResponse));
 
     pldm::MctpInfos infos;
@@ -2632,7 +2596,7 @@ TEST(MctpEndpointDiscoveryTest, getAddedMctpInfosDegradedConnectivity)
     sd_bus_message_rewind(msg.get(), true);
 
     pldm::utils::GetAssociatedSubTreeResponse emptyAssocResponse{};
-    EXPECT_CALL(mockedDbusHandler, getAssociatedSubTree(_, _, _, _))
+    EXPECT_CALL(mockedDbusHandler, getEmConfiguredBy(_, _, _, _))
         .WillOnce(testing::Return(emptyAssocResponse));
 
     pldm::MctpInfos infos;
@@ -2894,7 +2858,7 @@ TEST(MctpEndpointDiscoveryTest, getAddedMctpInfosMissingMediumType)
     EXPECT_CALL(mockedDbusHandler, getDbusPropertyVariant(_, _, _)).Times(0);
     EXPECT_CALL(mockedDbusHandler, getService(_, _)).Times(0);
     EXPECT_CALL(mockedDbusHandler, getDbusPropertiesVariant(_, _, _)).Times(0);
-    EXPECT_CALL(mockedDbusHandler, getAssociatedSubTree(_, _, _, _)).Times(0);
+    EXPECT_CALL(mockedDbusHandler, getEmConfiguredBy(_, _, _, _)).Times(0);
 
     pldm::MctpInfos infos;
     TestMctpDiscovery::getAddedMctpInfos(*disc, msg, infos);
@@ -3113,7 +3077,7 @@ TEST(MctpEndpointDiscoveryTest, getAddedMctpInfosDuplicatePathNoDuplicateMatch)
     sd_bus_message_rewind(msg.get(), true);
 
     pldm::utils::GetAssociatedSubTreeResponse emptyAssocResponse{};
-    EXPECT_CALL(mockedDbusHandler, getAssociatedSubTree(_, _, _, _))
+    EXPECT_CALL(mockedDbusHandler, getEmConfiguredBy(_, _, _, _))
         .Times(2)
         .WillRepeatedly(testing::Return(emptyAssocResponse));
 
@@ -3203,7 +3167,7 @@ TEST(MctpEndpointDiscoveryTest, ReactorConfiguredNonEndpointPathIgnored)
     EXPECT_EQ(handler.handleMctpEndpointsCalls, 0);
 }
 
-TEST(MctpEndpointDiscoveryTest, ReactorConfiguredGetServiceThrowsSwallowed)
+TEST(MctpEndpointDiscoveryTest, ReactorConfiguredReadFailureIsSwallowed)
 {
     MockdBusHandler mockedDbusHandler;
     TrackingMctpHandler handler;
@@ -3212,8 +3176,11 @@ TEST(MctpEndpointDiscoveryTest, ReactorConfiguredGetServiceThrowsSwallowed)
     auto msg = makeInterfacesAddedMessage(
         std::string{pldm::MCTPPath} + "/networks/1/endpoints/10", {});
 
-    EXPECT_CALL(mockedDbusHandler, getService(_, _))
-        .WillOnce([](const char*, const char*) -> std::string {
+    // mctpd is the known owner: no ObjectMapper lookup of it
+    EXPECT_CALL(mockedDbusHandler, getService(_, _)).Times(0);
+    EXPECT_CALL(mockedDbusHandler, getDbusPropertiesVariant(_, _, _))
+        .WillOnce([](const char*, const char*,
+                     const char*) -> pldm::utils::PropertyMap {
             throw sdbusplus::exception::SdBusError(EINVAL, "mock");
         });
 
@@ -3231,8 +3198,7 @@ TEST(MctpEndpointDiscoveryTest, ReactorConfiguredNonPldmEndpointIgnored)
     auto msg = makeInterfacesAddedMessage(
         std::string{pldm::MCTPPath} + "/networks/1/endpoints/10", {});
 
-    EXPECT_CALL(mockedDbusHandler, getService(_, _))
-        .WillOnce(testing::Return("xyz.openbmc_project.MCTP"));
+    EXPECT_CALL(mockedDbusHandler, getService(_, _)).Times(0);
     // Endpoint properties: no PLDM (type 1) in SupportedMessageTypes, so the
     // UUID interface is never read.
     EXPECT_CALL(mockedDbusHandler, getDbusPropertiesVariant(_, _, _))
@@ -3267,8 +3233,7 @@ TEST(MctpEndpointDiscoveryTest, ReactorConfiguredDuplicateEndpointIgnored)
     auto msg = makeInterfacesAddedMessage(
         std::string{pldm::MCTPPath} + "/networks/1/endpoints/10", {});
 
-    EXPECT_CALL(mockedDbusHandler, getService(_, _))
-        .WillOnce(testing::Return("xyz.openbmc_project.MCTP"));
+    EXPECT_CALL(mockedDbusHandler, getService(_, _)).Times(0);
     EXPECT_CALL(mockedDbusHandler, getDbusPropertiesVariant(_, _, _))
         .WillOnce(testing::Return(pldm::utils::PropertyMap{
             {"NetworkId", uint32_t(1)},
@@ -3280,7 +3245,7 @@ TEST(MctpEndpointDiscoveryTest, ReactorConfiguredDuplicateEndpointIgnored)
     EXPECT_CALL(mockedDbusHandler, getDbusPropertyVariant(_, _, _))
         .WillOnce(testing::Return(
             pldm::utils::PropertyValue{std::string("MctpOverSMBus")}));
-    EXPECT_CALL(mockedDbusHandler, getAssociatedSubTree(_, _, _, _)).Times(0);
+    EXPECT_CALL(mockedDbusHandler, getEmConfiguredBy(_, _, _, _)).Times(0);
 
     disc->onMctpReactorConfigured(msg);
 
@@ -3297,8 +3262,7 @@ TEST(MctpEndpointDiscoveryTest, ReactorConfiguredUnresolvedConfigNotPublished)
     auto msg = makeInterfacesAddedMessage(
         std::string{pldm::MCTPPath} + "/networks/1/endpoints/10", {});
 
-    EXPECT_CALL(mockedDbusHandler, getService(_, _))
-        .WillOnce(testing::Return("xyz.openbmc_project.MCTP"));
+    EXPECT_CALL(mockedDbusHandler, getService(_, _)).Times(0);
     EXPECT_CALL(mockedDbusHandler, getDbusPropertiesVariant(_, _, _))
         .WillOnce(testing::Return(pldm::utils::PropertyMap{
             {"NetworkId", uint32_t(1)},
@@ -3310,9 +3274,8 @@ TEST(MctpEndpointDiscoveryTest, ReactorConfiguredUnresolvedConfigNotPublished)
     EXPECT_CALL(mockedDbusHandler, getDbusPropertyVariant(_, _, _))
         .WillOnce(testing::Return(
             pldm::utils::PropertyValue{std::string("MctpOverSMBus")}));
-    // Configuration never resolves: initial probe + every backoff retry see
-    // an empty associated subtree.
-    EXPECT_CALL(mockedDbusHandler, getAssociatedSubTree(_, _, _, _))
+    // The configuration never resolves: an empty associated subtree.
+    EXPECT_CALL(mockedDbusHandler, getEmConfiguredBy(_, _, _, _))
         .WillRepeatedly(
             testing::Return(pldm::utils::GetAssociatedSubTreeResponse{}));
 
@@ -3331,8 +3294,7 @@ TEST(MctpEndpointDiscoveryTest, ReactorConfiguredResolvedPublishesNamedEndpoint)
     auto msg = makeInterfacesAddedMessage(
         std::string{pldm::MCTPPath} + "/networks/1/endpoints/10", {});
 
-    EXPECT_CALL(mockedDbusHandler, getService(_, _))
-        .WillOnce(testing::Return("xyz.openbmc_project.MCTP"));
+    EXPECT_CALL(mockedDbusHandler, getService(_, _)).Times(0);
     EXPECT_CALL(mockedDbusHandler, getDbusPropertiesVariant(_, _, _))
         .WillOnce(testing::Return(pldm::utils::PropertyMap{
             {"NetworkId", uint32_t(1)},
@@ -3340,13 +3302,14 @@ TEST(MctpEndpointDiscoveryTest, ReactorConfiguredResolvedPublishesNamedEndpoint)
             {"SupportedMessageTypes", std::vector<uint8_t>{1}},
             {"MediumType", std::string("SMBus")}}))
         .WillOnce(testing::Return(pldm::utils::PropertyMap{
-            {"UUID", std::string("10101010-1111-2222-3333-444455556666")}}))
+            {"UUID", std::string("10101010-1111-2222-3333-444455556666")}}));
+    EXPECT_CALL(mockedDbusHandler, getEmProperties(_, _))
         .WillOnce(testing::Return(
             pldm::utils::PropertyMap{{"Name", std::string("ERoT_GPU_0")}}));
     EXPECT_CALL(mockedDbusHandler, getDbusPropertyVariant(_, _, _))
         .WillOnce(testing::Return(
             pldm::utils::PropertyValue{std::string("MctpOverSMBus")}));
-    EXPECT_CALL(mockedDbusHandler, getAssociatedSubTree(_, _, _, _))
+    EXPECT_CALL(mockedDbusHandler, getEmConfiguredBy(_, _, _, _))
         .WillOnce(testing::Return(pldm::utils::GetAssociatedSubTreeResponse{
             {"/xyz/openbmc_project/inventory/system/board/Dev0",
              {{"xyz.openbmc_project.EntityManager",
@@ -3434,11 +3397,11 @@ TEST(UnifyMctpRegression, Startup_SingleEndpoint_Available)
     pldm::utils::GetSubTreeResponse subtree{
         {epPath, {{svc, {pldm::MCTPInterface}}}}};
 
-    EXPECT_CALL(mockedDbusHandler, getSubtree(pldm::MCTPPath, 0, _))
+    EXPECT_CALL(mockedDbusHandler, getDirectSubtree(_, pldm::MCTPPath, _))
         .Times(1)
         .WillRepeatedly(testing::Return(subtree));
     EXPECT_CALL(mockedDbusHandler,
-                getSubtree("/xyz/openbmc_project/inventory", 0, _))
+                getEmSubtree("/xyz/openbmc_project/inventory", 0, _))
         .WillOnce(testing::Return(pldm::utils::GetSubTreeResponse{}));
     // The endpoint owner is the hardcoded mctpService constant,
     // so no per-endpoint GetObject is issued at startup.
@@ -3454,14 +3417,15 @@ TEST(UnifyMctpRegression, Startup_SingleEndpoint_Available)
     pldm::utils::PropertyMap targetProps{{"Name", std::string("MockedDevice")}};
     EXPECT_CALL(mockedDbusHandler, getDbusPropertiesVariant(_, _, _))
         .WillOnce(testing::Return(epProps))
-        .WillOnce(testing::Return(uuidProps))
+        .WillOnce(testing::Return(uuidProps));
+    EXPECT_CALL(mockedDbusHandler, getEmProperties(_, _))
         .WillOnce(testing::Return(targetProps));
     EXPECT_CALL(mockedDbusHandler, getDbusPropertyVariant(_, _, _))
         .WillOnce(testing::Return(
             pldm::utils::PropertyValue{std::string("MctpOverSMBus")}))
         .WillOnce(testing::Return(
             pldm::utils::PropertyValue{std::string("Available")}));
-    EXPECT_CALL(mockedDbusHandler, getAssociatedSubTree(_, _, _, _))
+    EXPECT_CALL(mockedDbusHandler, getEmConfiguredBy(_, _, _, _))
         .WillOnce(testing::Return(pldm::utils::GetAssociatedSubTreeResponse{
             {"/xyz/openbmc_project/inventory/system/board/Mocked_Board/Device",
              {{"xyz.openbmc_project.EntityManager",
@@ -3469,8 +3433,7 @@ TEST(UnifyMctpRegression, Startup_SingleEndpoint_Available)
 
     auto disc = std::make_unique<pldm::MctpDiscovery>(
         bus, std::initializer_list<pldm::MctpDiscoveryHandlerIntf*>{&handler},
-        "/tmp/mctp-discovery-no-static-endpoints.json", mockedDbusHandler,
-        kFastRetry);
+        "/tmp/mctp-discovery-no-static-endpoints.json", mockedDbusHandler);
 
     EXPECT_EQ(handler.handleMctpEndpointsCalls, 1);
     ASSERT_EQ(disc->existingMctpInfos.size(), 1u);
@@ -3496,11 +3459,11 @@ TEST(UnifyMctpRegression, Startup_MultipleEndpoints_MixedAvailability)
         {availPath, {{svc, {pldm::MCTPInterface}}}},
         {degrPath, {{svc, {pldm::MCTPInterface}}}}};
 
-    EXPECT_CALL(mockedDbusHandler, getSubtree(pldm::MCTPPath, 0, _))
+    EXPECT_CALL(mockedDbusHandler, getDirectSubtree(_, pldm::MCTPPath, _))
         .Times(1)
         .WillRepeatedly(testing::Return(subtree));
     EXPECT_CALL(mockedDbusHandler,
-                getSubtree("/xyz/openbmc_project/inventory", 0, _))
+                getEmSubtree("/xyz/openbmc_project/inventory", 0, _))
         .WillOnce(testing::Return(pldm::utils::GetSubTreeResponse{}));
     // Both endpoint owners are the hardcoded mctpService constant,
     // so neither endpoint costs a per-endpoint GetObject at startup.
@@ -3525,9 +3488,10 @@ TEST(UnifyMctpRegression, Startup_MultipleEndpoints_MixedAvailability)
     EXPECT_CALL(mockedDbusHandler, getDbusPropertiesVariant(_, _, _))
         .WillOnce(testing::Return(availEpProps))
         .WillOnce(testing::Return(availUuidProps))
-        .WillOnce(testing::Return(targetProps))
         .WillOnce(testing::Return(degrEpProps))
-        .WillOnce(testing::Return(degrUuidProps))
+        .WillOnce(testing::Return(degrUuidProps));
+    EXPECT_CALL(mockedDbusHandler, getEmProperties(_, _))
+        .WillOnce(testing::Return(targetProps))
         .WillOnce(testing::Return(targetProps));
     EXPECT_CALL(mockedDbusHandler, getDbusPropertyVariant(_, _, _))
         .WillOnce(testing::Return(
@@ -3538,7 +3502,7 @@ TEST(UnifyMctpRegression, Startup_MultipleEndpoints_MixedAvailability)
             pldm::utils::PropertyValue{std::string("MctpOverSMBus")}))
         .WillOnce(testing::Return(
             pldm::utils::PropertyValue{std::string("Degraded")}));
-    EXPECT_CALL(mockedDbusHandler, getAssociatedSubTree(_, _, _, _))
+    EXPECT_CALL(mockedDbusHandler, getEmConfiguredBy(_, _, _, _))
         .Times(2)
         .WillRepeatedly(testing::Return(pldm::utils::GetAssociatedSubTreeResponse{
             {"/xyz/openbmc_project/inventory/system/board/Mocked_Board/Device",
@@ -3547,8 +3511,7 @@ TEST(UnifyMctpRegression, Startup_MultipleEndpoints_MixedAvailability)
 
     auto disc = std::make_unique<pldm::MctpDiscovery>(
         bus, std::initializer_list<pldm::MctpDiscoveryHandlerIntf*>{&handler},
-        "/tmp/mctp-discovery-no-static-endpoints.json", mockedDbusHandler,
-        kFastRetry);
+        "/tmp/mctp-discovery-no-static-endpoints.json", mockedDbusHandler);
 
     ASSERT_EQ(disc->existingMctpInfos.size(), 1u);
     EXPECT_EQ(std::get<pldm::eid>(disc->existingMctpInfos.front()), 11);
@@ -3569,16 +3532,16 @@ TEST(UnifyMctpRegression, Startup_StaticEndpoints_LoadedAfterDynamic)
     TrackingMctpHandler handler;
     auto& bus = mockedDbusHandler.getBus();
 
-    EXPECT_CALL(mockedDbusHandler, getSubtree(pldm::MCTPPath, 0, _))
+    EXPECT_CALL(mockedDbusHandler, getDirectSubtree(_, pldm::MCTPPath, _))
         .Times(1)
         .WillRepeatedly(testing::Return(pldm::utils::GetSubTreeResponse{}));
     EXPECT_CALL(mockedDbusHandler,
-                getSubtree("/xyz/openbmc_project/inventory", 0, _))
+                getEmSubtree("/xyz/openbmc_project/inventory", 0, _))
         .WillOnce(testing::Return(pldm::utils::GetSubTreeResponse{}));
 
     auto disc = std::make_unique<pldm::MctpDiscovery>(
         bus, std::initializer_list<pldm::MctpDiscoveryHandlerIntf*>{&handler},
-        staticJsonPath, mockedDbusHandler, kFastRetry);
+        staticJsonPath, mockedDbusHandler);
 
     EXPECT_EQ(handler.handleMctpEndpointsCalls, 1);
     ASSERT_EQ(disc->existingMctpInfos.size(), 1u);
@@ -3601,7 +3564,7 @@ TEST(UnifyMctpRegression, InterfacesAdded_SinglePldmEndpoint)
         3, 30, "11111111-1111-2222-3333-444455556666");
     auto msg = makeInterfacesAddedMsgFull(objPath, interfaces);
 
-    EXPECT_CALL(mockedDbusHandler, getAssociatedSubTree(_, _, _, _))
+    EXPECT_CALL(mockedDbusHandler, getEmConfiguredBy(_, _, _, _))
         .WillOnce(testing::Return(pldm::utils::GetAssociatedSubTreeResponse{}));
     // No D-Bus property reads expected on payload-first happy path.
     EXPECT_CALL(mockedDbusHandler, getDbusPropertiesVariant(_, _, _)).Times(0);
@@ -3632,7 +3595,7 @@ TEST(UnifyMctpRegression, InterfacesAdded_NonPldmEndpoint_Ignored)
         /*connectivity=*/"Available", /*types=*/{0, 2});
     auto msg = makeInterfacesAddedMsgFull(objPath, interfaces);
 
-    EXPECT_CALL(mockedDbusHandler, getAssociatedSubTree(_, _, _, _)).Times(0);
+    EXPECT_CALL(mockedDbusHandler, getEmConfiguredBy(_, _, _, _)).Times(0);
 
     TestMctpDiscovery::discoverEndpoints(*disc, msg);
 
@@ -3660,7 +3623,7 @@ TEST(UnifyMctpRegression, InterfacesAdded_MCTPInterfaceAbsent_Ignored)
     interfaces["xyz.openbmc_project.MCTP.Bridge"] = unrelatedProps;
     auto msg = makeInterfacesAddedMsgFull(objPath, interfaces);
 
-    EXPECT_CALL(mockedDbusHandler, getAssociatedSubTree(_, _, _, _)).Times(0);
+    EXPECT_CALL(mockedDbusHandler, getEmConfiguredBy(_, _, _, _)).Times(0);
 
     TestMctpDiscovery::discoverEndpoints(*disc, msg);
 
@@ -3684,7 +3647,7 @@ TEST(UnifyMctpRegression, InterfacesAdded_UUIDAbsent_Dropped)
     interfaces.erase(pldm::EndpointUUID);
     auto msg = makeInterfacesAddedMsgFull(objPath, interfaces);
 
-    EXPECT_CALL(mockedDbusHandler, getAssociatedSubTree(_, _, _, _)).Times(0);
+    EXPECT_CALL(mockedDbusHandler, getEmConfiguredBy(_, _, _, _)).Times(0);
 
     TestMctpDiscovery::discoverEndpoints(*disc, msg);
 
@@ -3707,7 +3670,7 @@ TEST(UnifyMctpRegression, InterfacesAdded_BindingTypeAbsent_Skipped)
     interfaces.erase(pldm::MCTPBindingInterface);
     auto msg = makeInterfacesAddedMsgFull(objPath, interfaces);
 
-    EXPECT_CALL(mockedDbusHandler, getAssociatedSubTree(_, _, _, _)).Times(0);
+    EXPECT_CALL(mockedDbusHandler, getEmConfiguredBy(_, _, _, _)).Times(0);
 
     TestMctpDiscovery::discoverEndpoints(*disc, msg);
 
@@ -3731,7 +3694,7 @@ TEST(UnifyMctpRegression, InterfacesAdded_DegradedEndpoint_StillAdded)
         /*connectivity=*/"Degraded");
     auto msg = makeInterfacesAddedMsgFull(objPath, interfaces);
 
-    EXPECT_CALL(mockedDbusHandler, getAssociatedSubTree(_, _, _, _))
+    EXPECT_CALL(mockedDbusHandler, getEmConfiguredBy(_, _, _, _))
         .WillOnce(testing::Return(pldm::utils::GetAssociatedSubTreeResponse{}));
 
     TestMctpDiscovery::discoverEndpoints(*disc, msg);
@@ -3872,33 +3835,6 @@ TEST(UnifyMctpRegression, PerEndpoint_ConnectivityChange_CallsRefreshEndpoints)
     EXPECT_EQ(handler.lastOfflineEid, 60);
 }
 
-// `GetMctpInfos_MapperFails_ReturnsFalse`:
-// getMctpInfos returns bool: true on success, false when all bounded-retry
-// attempts to ObjectMapper.GetSubTree fail. The result map is not mutated
-// on the failure path.
-TEST(UnifyMctpRegression, GetMctpInfos_MapperFails_ReturnsFalse)
-{
-    MockdBusHandler mockedDbusHandler;
-    TrackingMctpHandler handler;
-    auto disc = makeDiscoveryWithMock(mockedDbusHandler, &handler);
-    TestMctpDiscovery::setFastRetryBackoff(*disc);
-
-    EXPECT_CALL(mockedDbusHandler, getSubtree(_, _, _))
-        .Times(testing::AtLeast(1))
-        .WillRepeatedly(
-            [](const std::string&, int, const std::vector<std::string>&)
-                -> pldm::utils::GetSubTreeResponse {
-                throw sdbusplus::exception::SdBusError(EINVAL, "mapper-failed");
-            });
-
-    std::map<pldm::MctpInfo, pldm::Availability> infoMap;
-    const bool ok = TestMctpDiscovery::getMctpInfos(*disc, infoMap);
-
-    EXPECT_FALSE(ok);
-    EXPECT_TRUE(infoMap.empty());
-    EXPECT_TRUE(disc->enableMatches.empty());
-}
-
 // ---------------------------------------------------------------------------
 // mctpService/mctpReactorService are hardcoded constants,
 // never mapper-resolved, at startup.
@@ -3924,116 +3860,26 @@ TEST(UnifyMctpRegression,
     pldm::utils::GetSubTreeResponse subtree{
         {epPath, {{altSvc, {pldm::MCTPInterface}}}}};
 
-    EXPECT_CALL(mockedDbusHandler, getSubtree(pldm::MCTPPath, 0, _))
+    EXPECT_CALL(mockedDbusHandler, getDirectSubtree(_, pldm::MCTPPath, _))
         .Times(1)
         .WillRepeatedly(testing::Return(subtree));
     EXPECT_CALL(mockedDbusHandler,
-                getSubtree("/xyz/openbmc_project/inventory", 0, _))
+                getEmSubtree("/xyz/openbmc_project/inventory", 0, _))
         .WillOnce(testing::Return(pldm::utils::GetSubTreeResponse{}));
     EXPECT_CALL(mockedDbusHandler, getService(_, _)).Times(0);
 
     auto disc = std::make_unique<pldm::MctpDiscovery>(
         bus, std::initializer_list<pldm::MctpDiscoveryHandlerIntf*>{&handler},
-        "/tmp/mctp-discovery-no-static-endpoints.json", mockedDbusHandler,
-        kFastRetry);
+        "/tmp/mctp-discovery-no-static-endpoints.json", mockedDbusHandler);
 
     EXPECT_EQ(disc->mctpService, std::string(pldm::MCTPService));
     EXPECT_EQ(disc->mctpReactorService, std::string(pldm::MCTPReactorService));
 }
 
-// `BusOwnerResolve_MapperThrows_StillUsesHardcodedConstant`:
-// Mapper throws on the configured_by enumeration; mctpService is
-// unaffected since it was never mapper-derived.
-TEST(UnifyMctpRegression,
-     BusOwnerResolve_MapperThrows_StillUsesHardcodedConstant)
-{
-    MockdBusHandler mockedDbusHandler;
-    TrackingMctpHandler handler;
-    auto& bus = mockedDbusHandler.getBus();
-
-    EXPECT_CALL(mockedDbusHandler, getSubtree(_, _, _))
-        .Times(testing::AtLeast(1))
-        .WillRepeatedly(
-            [](const std::string&, int, const std::vector<std::string>&)
-                -> pldm::utils::GetSubTreeResponse {
-                throw sdbusplus::exception::SdBusError(EINVAL, "mapper-failed");
-            });
-
-    auto disc = std::make_unique<pldm::MctpDiscovery>(
-        bus, std::initializer_list<pldm::MctpDiscoveryHandlerIntf*>{&handler},
-        "/tmp/mctp-discovery-no-static-endpoints.json", mockedDbusHandler,
-        kFastRetry);
-
-    EXPECT_EQ(disc->mctpService, std::string(pldm::MCTPService));
-}
-
-// ---------------------------------------------------------------------------
-// Bounded retry + don't-publish-empty-inventory
-// ---------------------------------------------------------------------------
-
-// `GetMctpInfos_MapperRetries_OnFirstFailure_RecoversOnSecond`:
-// First attempt throws; second succeeds. getMctpInfos returns true; the
-// recovered subtree drives the normal enumeration.
-TEST(UnifyMctpRegression,
-     GetMctpInfos_MapperRetries_OnFirstFailure_RecoversOnSecond)
-{
-    MockdBusHandler mockedDbusHandler;
-    TrackingMctpHandler handler;
-    auto disc = makeDiscoveryWithMock(mockedDbusHandler, &handler);
-    TestMctpDiscovery::setFastRetryBackoff(*disc);
-
-    pldm::utils::GetSubTreeResponse subtree{}; // empty, but healthy
-
-    int callCount = 0;
-    EXPECT_CALL(mockedDbusHandler, getSubtree(_, _, _))
-        .Times(testing::AtLeast(2))
-        .WillRepeatedly(
-            [&](const std::string&, int, const std::vector<std::string>&)
-                -> pldm::utils::GetSubTreeResponse {
-                ++callCount;
-                if (callCount == 1)
-                {
-                    throw sdbusplus::exception::SdBusError(EINVAL, "mock-once");
-                }
-                return subtree;
-            });
-
-    std::map<pldm::MctpInfo, pldm::Availability> infoMap;
-    const bool ok = TestMctpDiscovery::getMctpInfos(*disc, infoMap);
-
-    EXPECT_TRUE(ok);
-    EXPECT_TRUE(infoMap.empty());
-    EXPECT_GE(callCount, 2);
-}
-
-// `GetMctpInfos_MapperFailsAllRetries_ReturnsFalse`:
-// All retry attempts fail; getMctpInfos returns false; result map is empty.
-TEST(UnifyMctpRegression, GetMctpInfos_MapperFailsAllRetries_ReturnsFalse)
-{
-    MockdBusHandler mockedDbusHandler;
-    TrackingMctpHandler handler;
-    auto disc = makeDiscoveryWithMock(mockedDbusHandler, &handler);
-    TestMctpDiscovery::setFastRetryBackoff(*disc);
-
-    EXPECT_CALL(mockedDbusHandler, getSubtree(_, _, _))
-        .Times(testing::AtLeast(1))
-        .WillRepeatedly(
-            [](const std::string&, int, const std::vector<std::string>&)
-                -> pldm::utils::GetSubTreeResponse {
-                throw sdbusplus::exception::SdBusError(EINVAL, "always-fail");
-            });
-
-    std::map<pldm::MctpInfo, pldm::Availability> infoMap;
-    const bool ok = TestMctpDiscovery::getMctpInfos(*disc, infoMap);
-
-    EXPECT_FALSE(ok);
-    EXPECT_TRUE(infoMap.empty());
-}
-
 // `Constructor_EmptyMapperButHealthy_PublishesEmptyTruthfully`:
-// Mapper returns an empty subtree (healthy, no peers). mapperOk=true; the
-// constructor invokes handleMctpEndpoints once with the empty inventory so
-// downstream consumers see "0 endpoints, healthy" — the truthful state.
+// mctpreactor has no configured endpoints. The constructor invokes
+// handleMctpEndpoints once with the empty inventory so downstream consumers
+// see "0 endpoints" — the truthful state.
 TEST(UnifyMctpRegression,
      Constructor_EmptyMapperButHealthy_PublishesEmptyTruthfully)
 {
@@ -4041,17 +3887,16 @@ TEST(UnifyMctpRegression,
     TrackingMctpHandler handler;
     auto& bus = mockedDbusHandler.getBus();
 
-    EXPECT_CALL(mockedDbusHandler, getSubtree(pldm::MCTPPath, 0, _))
+    EXPECT_CALL(mockedDbusHandler, getDirectSubtree(_, pldm::MCTPPath, _))
         .Times(1)
         .WillRepeatedly(testing::Return(pldm::utils::GetSubTreeResponse{}));
     EXPECT_CALL(mockedDbusHandler,
-                getSubtree("/xyz/openbmc_project/inventory", 0, _))
+                getEmSubtree("/xyz/openbmc_project/inventory", 0, _))
         .WillOnce(testing::Return(pldm::utils::GetSubTreeResponse{}));
 
     auto disc = std::make_unique<pldm::MctpDiscovery>(
         bus, std::initializer_list<pldm::MctpDiscoveryHandlerIntf*>{&handler},
-        "/tmp/mctp-discovery-no-static-endpoints.json", mockedDbusHandler,
-        kFastRetry);
+        "/tmp/mctp-discovery-no-static-endpoints.json", mockedDbusHandler);
 
     // handleMctpEndpoints invokes handlers only when the list is non-empty.
     // existingMctpInfos is empty here (no static endpoints, no dynamic) so
@@ -4061,35 +3906,6 @@ TEST(UnifyMctpRegression,
     // means we proceeded past the empty-inventory guard.
     EXPECT_EQ(handler.handleMctpEndpointsCalls, 0);
     EXPECT_TRUE(disc->existingMctpInfos.empty());
-}
-
-// `Constructor_MapperFailed_DoesNotPublishEmpty`:
-// Mapper throws on all retries; constructor must NOT call
-// handleMctpEndpoints. The daemon stays in "waiting for endpoints" state.
-TEST(UnifyMctpRegression, Constructor_MapperFailed_DoesNotPublishEmpty)
-{
-    MockdBusHandler mockedDbusHandler;
-    TrackingMctpHandler handler;
-    auto& bus = mockedDbusHandler.getBus();
-
-    EXPECT_CALL(mockedDbusHandler, getSubtree(_, _, _))
-        .Times(testing::AtLeast(1))
-        .WillRepeatedly(
-            [](const std::string&, int, const std::vector<std::string>&)
-                -> pldm::utils::GetSubTreeResponse {
-                throw sdbusplus::exception::SdBusError(EINVAL, "mock");
-            });
-
-    auto disc = std::make_unique<pldm::MctpDiscovery>(
-        bus, std::initializer_list<pldm::MctpDiscoveryHandlerIntf*>{&handler},
-        "/tmp/mctp-discovery-no-static-endpoints.json", mockedDbusHandler,
-        kFastRetry);
-
-    EXPECT_EQ(handler.handleMctpEndpointsCalls, 0);
-    EXPECT_TRUE(disc->existingMctpInfos.empty());
-    // mctpService is the hardcoded MCTPService constant regardless
-    // of mapper health — no resolve step exists to fall back from.
-    EXPECT_EQ(disc->mctpService, std::string(pldm::MCTPService));
 }
 
 // ---------------------------------------------------------------------------
@@ -4197,35 +4013,27 @@ TEST(UnifyMctpRegression, BindStaticEid_BindsPldmEndpointToTargetName)
     constexpr auto fwDeviceIntf =
         "xyz.openbmc_project.Configuration.PLDMFirmwareDevice";
 
+    EXPECT_CALL(mockedDbusHandler, getEmSubtree(_, _, _))
+        .WillRepeatedly(testing::Return(pldm::utils::GetSubTreeResponse{
+            {cfgPath, {{"em-service", {fwDeviceIntf}}}}}));
     EXPECT_CALL(mockedDbusHandler, getSubtree(_, _, _))
-        .WillRepeatedly([&](const std::string&, int,
-                            const std::vector<std::string>& ifaceFilter)
-                            -> pldm::utils::GetSubTreeResponse {
-            if (!ifaceFilter.empty() && ifaceFilter.front() == fwDeviceIntf)
-            {
-                return {{cfgPath, {{"em-service", {fwDeviceIntf}}}}};
-            }
-            return {{epPath,
-                     {{"mctpd-service", {std::string(pldm::MCTPInterface)}}}}};
-        });
+        .WillRepeatedly(testing::Return(pldm::utils::GetSubTreeResponse{
+            {epPath,
+             {{"mctpd-service", {std::string(pldm::MCTPInterface)}}}}}));
 
+    // StaticEID as a decimal string exercises the strict string-parse path
+    // of readOptionalEidProperty.
+    EXPECT_CALL(mockedDbusHandler, getEmProperties(_, _))
+        .WillRepeatedly(testing::Return(
+            pldm::utils::PropertyMap{{"StaticEID", std::string("42")},
+                                     {"MCTPTargetName", std::string("VR_0")}}));
     EXPECT_CALL(mockedDbusHandler, getDbusPropertiesVariant(_, _, _))
-        .WillRepeatedly([&](const char*, const char* objPath,
-                            const char*) -> pldm::utils::PropertyMap {
-            if (std::string(objPath) == cfgPath)
-            {
-                // StaticEID as a decimal string exercises the strict
-                // string-parse path of readOptionalEidProperty.
-                return {{"StaticEID", std::string("42")},
-                        {"MCTPTargetName", std::string("VR_0")}};
-            }
-            return {{"NetworkId", pldm::NetworkId{1}},
-                    {"EID", uint8_t{42}},
-                    {"SupportedMessageTypes", std::vector<uint8_t>{0x01}},
-                    {"MediumType",
-                     std::string("xyz.openbmc_project.MCTP.Endpoint."
-                                 "MediaTypes.SMBus")}};
-        });
+        .WillRepeatedly(testing::Return(pldm::utils::PropertyMap{
+            {"NetworkId", pldm::NetworkId{1}},
+            {"EID", uint8_t{42}},
+            {"SupportedMessageTypes", std::vector<uint8_t>{0x01}},
+            {"MediumType", std::string("xyz.openbmc_project.MCTP.Endpoint."
+                                       "MediaTypes.SMBus")}}));
     EXPECT_CALL(mockedDbusHandler, getDbusPropertyVariant(_, _, _))
         .WillRepeatedly(testing::Return(pldm::utils::PropertyValue{std::string(
             "xyz.openbmc_project.MCTP.Endpoint."
@@ -4241,6 +4049,261 @@ TEST(UnifyMctpRegression, BindStaticEid_BindsPldmEndpointToTargetName)
               "VR_0");
     ASSERT_EQ(infoMap.size(), 1u);
     EXPECT_EQ(std::get<pldm::eid>(infoMap.begin()->first), 42);
+}
+
+// `BindStaticEid_UnreachableEmIsRetriedAtTheNextChange`:
+// While entity-manager cannot be read an empty answer is not "no StaticEID
+// devices": nothing is bound, and the binding runs again, once, at the next
+// entity-manager change, handing the bound endpoint to the handlers.
+TEST(UnifyMctpRegression, BindStaticEid_UnreachableEmIsRetriedAtTheNextChange)
+{
+    MockdBusHandler mockedDbusHandler;
+    TrackingMctpHandler handler;
+    auto disc = makeDiscoveryWithMock(mockedDbusHandler, &handler);
+    pldm::utils::em_direct::Cache::instance().invalidate();
+
+    mockedDbusHandler.reachable = false;
+    std::map<pldm::MctpInfo, pldm::Availability> infoMap;
+    TestMctpDiscovery::bindStaticEidConfigurations(*disc, infoMap);
+    EXPECT_TRUE(infoMap.empty());
+    EXPECT_EQ(handler.handleMctpEndpointsCalls, 0);
+
+    // entity-manager is back
+    mockedDbusHandler.reachable = true;
+    const std::string cfgPath = "/xyz/openbmc_project/inventory/system/vr0";
+    const std::string epPath = "/au/com/codeconstruct/mctp1/networks/1/ep/42";
+    constexpr auto fwDeviceIntf =
+        "xyz.openbmc_project.Configuration.PLDMFirmwareDevice";
+    EXPECT_CALL(mockedDbusHandler, getEmSubtree(_, _, _))
+        .WillRepeatedly(testing::Return(pldm::utils::GetSubTreeResponse{
+            {cfgPath, {{"em-service", {fwDeviceIntf}}}}}));
+    EXPECT_CALL(mockedDbusHandler, getSubtree(_, _, _))
+        .WillRepeatedly(testing::Return(pldm::utils::GetSubTreeResponse{
+            {epPath,
+             {{"mctpd-service", {std::string(pldm::MCTPInterface)}}}}}));
+    EXPECT_CALL(mockedDbusHandler, getEmProperties(_, _))
+        .WillRepeatedly(testing::Return(
+            pldm::utils::PropertyMap{{"StaticEID", std::string("42")},
+                                     {"MCTPTargetName", std::string("VR_0")}}));
+    EXPECT_CALL(mockedDbusHandler, getDbusPropertiesVariant(_, _, _))
+        .WillRepeatedly(testing::Return(pldm::utils::PropertyMap{
+            {"NetworkId", pldm::NetworkId{1}},
+            {"EID", uint8_t{42}},
+            {"SupportedMessageTypes", std::vector<uint8_t>{0x01}},
+            {"MediumType", std::string("xyz.openbmc_project.MCTP.Endpoint."
+                                       "MediaTypes.SMBus")}}));
+    // the endpoint is reachable: only then is it handed to the handlers
+    EXPECT_CALL(mockedDbusHandler, getDbusPropertyVariant(_, _, _))
+        .WillRepeatedly([](const char*, const char* prop, const char*) {
+            return std::string(prop) == "Connectivity"
+                       ? pldm::utils::PropertyValue{std::string("Available")}
+                       : pldm::utils::PropertyValue{std::string(
+                             "xyz.openbmc_project.MCTP.Endpoint."
+                             "BindingTypes.SMBus")};
+        });
+
+    auto retries = pldm::utils::em_direct::Cache::instance().invalidate();
+    ASSERT_EQ(retries.size(), 1u);
+    retries.front()();
+    EXPECT_EQ(handler.handleMctpEndpointsCalls, 1);
+    EXPECT_EQ(handler.lastHandledSize, 1u);
+    EXPECT_TRUE(TestMctpDiscovery::getConfigurations(*disc).contains(cfgPath));
+    EXPECT_TRUE(pldm::utils::em_direct::Cache::instance().invalidate().empty());
+}
+
+// `BindStaticEid_UnreachableEmIsRetriedAfterADelay`:
+// With no entity-manager change at all the binding is tried again on a
+// timer, so a transient failure does not leave the endpoint unbound.
+TEST(UnifyMctpRegression, BindStaticEid_UnreachableEmIsRetriedAfterADelay)
+{
+    MockdBusHandler mockedDbusHandler;
+    TrackingMctpHandler handler;
+    auto disc = makeDiscoveryWithMock(mockedDbusHandler, &handler);
+    pldm::utils::em_direct::Cache::instance().invalidate();
+
+    mockedDbusHandler.reachable = false;
+    std::map<pldm::MctpInfo, pldm::Availability> infoMap;
+    TestMctpDiscovery::bindStaticEidConfigurations(*disc, infoMap);
+    EXPECT_TRUE(infoMap.empty());
+    EXPECT_EQ(handler.handleMctpEndpointsCalls, 0);
+
+    // entity-manager is back
+    mockedDbusHandler.reachable = true;
+    const std::string cfgPath = "/xyz/openbmc_project/inventory/system/vr0";
+    const std::string epPath = "/au/com/codeconstruct/mctp1/networks/1/ep/42";
+    constexpr auto fwDeviceIntf =
+        "xyz.openbmc_project.Configuration.PLDMFirmwareDevice";
+    EXPECT_CALL(mockedDbusHandler, getEmSubtree(_, _, _))
+        .WillRepeatedly(testing::Return(pldm::utils::GetSubTreeResponse{
+            {cfgPath, {{"em-service", {fwDeviceIntf}}}}}));
+    EXPECT_CALL(mockedDbusHandler, getSubtree(_, _, _))
+        .WillRepeatedly(testing::Return(pldm::utils::GetSubTreeResponse{
+            {epPath,
+             {{"mctpd-service", {std::string(pldm::MCTPInterface)}}}}}));
+    EXPECT_CALL(mockedDbusHandler, getEmProperties(_, _))
+        .WillRepeatedly(testing::Return(
+            pldm::utils::PropertyMap{{"StaticEID", std::string("42")},
+                                     {"MCTPTargetName", std::string("VR_0")}}));
+    EXPECT_CALL(mockedDbusHandler, getDbusPropertiesVariant(_, _, _))
+        .WillRepeatedly(testing::Return(pldm::utils::PropertyMap{
+            {"NetworkId", pldm::NetworkId{1}},
+            {"EID", uint8_t{42}},
+            {"SupportedMessageTypes", std::vector<uint8_t>{0x01}},
+            {"MediumType", std::string("xyz.openbmc_project.MCTP.Endpoint."
+                                       "MediaTypes.SMBus")}}));
+    // the endpoint is reachable: only then is it handed to the handlers
+    EXPECT_CALL(mockedDbusHandler, getDbusPropertyVariant(_, _, _))
+        .WillRepeatedly([](const char*, const char* prop, const char*) {
+            return std::string(prop) == "Connectivity"
+                       ? pldm::utils::PropertyValue{std::string("Available")}
+                       : pldm::utils::PropertyValue{std::string(
+                             "xyz.openbmc_project.MCTP.Endpoint."
+                             "BindingTypes.SMBus")};
+        });
+
+    // no entity-manager change arrives: the timer retries on its own
+    sdeventplus::Event::get_default().run(std::chrono::milliseconds(1500));
+    EXPECT_EQ(handler.handleMctpEndpointsCalls, 1);
+    EXPECT_EQ(handler.lastHandledSize, 1u);
+    EXPECT_TRUE(TestMctpDiscovery::getConfigurations(*disc).contains(cfgPath));
+}
+
+// `BindStaticEid_FailedTimedRetryIsFollowedByTheNextChange`:
+// A timed retry that finds entity-manager still unreadable registers the
+// binding again; the entity-manager change that follows runs it once, not
+// once for every registration.
+TEST(UnifyMctpRegression,
+     BindStaticEid_FailedTimedRetryIsFollowedByTheNextChange)
+{
+    MockdBusHandler mockedDbusHandler;
+    TrackingMctpHandler handler;
+    auto disc = makeDiscoveryWithMock(mockedDbusHandler, &handler);
+    pldm::utils::em_direct::Cache::instance().invalidate();
+
+    const std::string cfgPath = "/xyz/openbmc_project/inventory/system/vr0";
+    const std::string epPath = "/au/com/codeconstruct/mctp1/networks/1/ep/42";
+    constexpr auto fwDeviceIntf =
+        "xyz.openbmc_project.Configuration.PLDMFirmwareDevice";
+    EXPECT_CALL(mockedDbusHandler, getEmSubtree(_, _, _))
+        .WillRepeatedly([&](const std::string&, int,
+                            const std::vector<std::string>&) {
+            return mockedDbusHandler.reachable
+                       ? pldm::utils::GetSubTreeResponse{{cfgPath,
+                                                          {{"em-service",
+                                                            {fwDeviceIntf}}}}}
+                       : pldm::utils::GetSubTreeResponse{};
+        });
+    EXPECT_CALL(mockedDbusHandler, getSubtree(_, _, _))
+        .WillRepeatedly(testing::Return(pldm::utils::GetSubTreeResponse{
+            {epPath,
+             {{"mctpd-service", {std::string(pldm::MCTPInterface)}}}}}));
+    EXPECT_CALL(mockedDbusHandler, getEmProperties(_, _))
+        .WillRepeatedly(testing::Return(
+            pldm::utils::PropertyMap{{"StaticEID", std::string("42")},
+                                     {"MCTPTargetName", std::string("VR_0")}}));
+    EXPECT_CALL(mockedDbusHandler, getDbusPropertiesVariant(_, _, _))
+        .WillRepeatedly(testing::Return(pldm::utils::PropertyMap{
+            {"NetworkId", pldm::NetworkId{1}},
+            {"EID", uint8_t{42}},
+            {"SupportedMessageTypes", std::vector<uint8_t>{0x01}},
+            {"MediumType", std::string("xyz.openbmc_project.MCTP.Endpoint."
+                                       "MediaTypes.SMBus")}}));
+    EXPECT_CALL(mockedDbusHandler, getDbusPropertyVariant(_, _, _))
+        .WillRepeatedly([](const char*, const char* prop, const char*) {
+            return std::string(prop) == "Connectivity"
+                       ? pldm::utils::PropertyValue{std::string("Available")}
+                       : pldm::utils::PropertyValue{std::string(
+                             "xyz.openbmc_project.MCTP.Endpoint."
+                             "BindingTypes.SMBus")};
+        });
+
+    mockedDbusHandler.reachable = false;
+    std::map<pldm::MctpInfo, pldm::Availability> infoMap;
+    TestMctpDiscovery::bindStaticEidConfigurations(*disc, infoMap);
+    EXPECT_TRUE(infoMap.empty());
+
+    // the timer retries and entity-manager is still unreadable
+    sdeventplus::Event::get_default().run(std::chrono::milliseconds(1500));
+    EXPECT_EQ(handler.handleMctpEndpointsCalls, 0);
+
+    mockedDbusHandler.reachable = true;
+    auto retries = pldm::utils::em_direct::Cache::instance().invalidate();
+    ASSERT_EQ(retries.size(), 2u);
+    for (auto& retry : retries)
+    {
+        retry();
+    }
+    EXPECT_EQ(handler.handleMctpEndpointsCalls, 1);
+    EXPECT_EQ(handler.lastHandledSize, 1u);
+}
+
+// `GetMctpInfos_ListFailureIsRetriedAtTheNextChange`:
+// mctpreactor answering with an error is not "no configured endpoints": the
+// listing is repeated at the next entity-manager change, and again after
+// that while it keeps failing.
+TEST(UnifyMctpRegression, GetMctpInfos_ListFailureIsRetriedAtTheNextChange)
+{
+    MockdBusHandler mockedDbusHandler;
+    TrackingMctpHandler handler;
+    auto disc = makeDiscoveryWithMock(mockedDbusHandler, &handler);
+    pldm::utils::em_direct::Cache::instance().invalidate();
+
+    EXPECT_CALL(mockedDbusHandler, getDirectSubtree(_, _, _))
+        .WillOnce(testing::Throw(std::runtime_error("mock ListObjects")))
+        .WillOnce(testing::Throw(std::runtime_error("mock ListObjects")))
+        .WillOnce(testing::Return(pldm::utils::GetSubTreeResponse{}));
+
+    std::map<pldm::MctpInfo, pldm::Availability> infoMap;
+    TestMctpDiscovery::getMctpInfos(*disc, infoMap);
+    EXPECT_TRUE(infoMap.empty());
+
+    auto first = pldm::utils::em_direct::Cache::instance().invalidate();
+    ASSERT_EQ(first.size(), 1u);
+    first.front()(); // fails again: registers itself again
+    auto second = pldm::utils::em_direct::Cache::instance().invalidate();
+    ASSERT_EQ(second.size(), 1u);
+    second.front()(); // answers
+    EXPECT_TRUE(pldm::utils::em_direct::Cache::instance().invalidate().empty());
+}
+
+// `GetMctpInfos_ABurstOfChangesLeavesTheTimedRetries`:
+// Entity-manager changes run the retry but do not use up the delays of the
+// timer: a failure that has nothing to do with entity-manager is still
+// retried once the burst is over.
+TEST(UnifyMctpRegression, GetMctpInfos_ABurstOfChangesLeavesTheTimedRetries)
+{
+    MockdBusHandler mockedDbusHandler;
+    TrackingMctpHandler handler;
+    auto disc = makeDiscoveryWithMock(mockedDbusHandler, &handler);
+    pldm::utils::em_direct::Cache::instance().invalidate();
+
+    int listings = 0;
+    constexpr int failing = 8;
+    EXPECT_CALL(mockedDbusHandler, getDirectSubtree(_, _, _))
+        .WillRepeatedly([&](const char*, const std::string&,
+                            const std::vector<std::string>&) {
+            if (++listings <= failing)
+            {
+                throw std::runtime_error("mock ListObjects");
+            }
+            return pldm::utils::GetSubTreeResponse{};
+        });
+
+    std::map<pldm::MctpInfo, pldm::Availability> infoMap;
+    TestMctpDiscovery::getMctpInfos(*disc, infoMap);
+    // more changes than there are timed retries
+    for (int i = 0; i < failing - 1; ++i)
+    {
+        for (auto& retry :
+             pldm::utils::em_direct::Cache::instance().invalidate())
+        {
+            retry();
+        }
+    }
+    EXPECT_EQ(listings, failing);
+
+    sdeventplus::Event::get_default().run(std::chrono::milliseconds(1500));
+    EXPECT_EQ(listings, failing + 1);
 }
 
 // `BindStaticEid_InvalidAndUnmatchedEntriesAreSkipped`:
@@ -4263,59 +4326,53 @@ TEST(UnifyMctpRegression, BindStaticEid_InvalidAndUnmatchedEntriesAreSkipped)
     const std::string nonPldm = "/em/nonpldm";       // EID 43 lacks PLDM type
     const std::string epPath = "/au/com/codeconstruct/mctp1/networks/1/ep/43";
 
+    EXPECT_CALL(mockedDbusHandler, getEmSubtree(_, _, _))
+        .WillRepeatedly(testing::Return(pldm::utils::GetSubTreeResponse{
+            {outOfRange, {{"em-service", {fwDeviceIntf}}}},
+            {noStatic, {{"em-service", {fwDeviceIntf}}}},
+            {badName, {{"em-service", {fwDeviceIntf}}}},
+            {noEndpoint, {{"em-service", {fwDeviceIntf}}}},
+            {nonPldm, {{"em-service", {fwDeviceIntf}}}},
+            {"/em/emptysvc", {}}}));
     EXPECT_CALL(mockedDbusHandler, getSubtree(_, _, _))
-        .WillRepeatedly([&](const std::string&, int,
-                            const std::vector<std::string>& ifaceFilter)
-                            -> pldm::utils::GetSubTreeResponse {
-            if (!ifaceFilter.empty() && ifaceFilter.front() == fwDeviceIntf)
-            {
-                return {{outOfRange, {{"em-service", {fwDeviceIntf}}}},
-                        {noStatic, {{"em-service", {fwDeviceIntf}}}},
-                        {badName, {{"em-service", {fwDeviceIntf}}}},
-                        {noEndpoint, {{"em-service", {fwDeviceIntf}}}},
-                        {nonPldm, {{"em-service", {fwDeviceIntf}}}},
-                        {"/em/emptysvc", {}}};
-            }
-            return {{epPath,
-                     {{"mctpd-service", {std::string(pldm::MCTPInterface)}}}}};
-        });
+        .WillRepeatedly(testing::Return(pldm::utils::GetSubTreeResponse{
+            {epPath,
+             {{"mctpd-service", {std::string(pldm::MCTPInterface)}}}}}));
 
-    EXPECT_CALL(mockedDbusHandler, getDbusPropertiesVariant(_, _, _))
-        .WillRepeatedly([&](const char*, const char* objPath,
-                            const char*) -> pldm::utils::PropertyMap {
-            const std::string path(objPath);
-            if (path == outOfRange)
-            {
-                return {{"StaticEID", std::string("300")},
-                        {"MCTPTargetName", std::string("Bad_0")}};
-            }
-            if (path == noStatic)
-            {
-                return {{"MCTPTargetName", std::string("Dyn_0")}};
-            }
-            if (path == badName)
-            {
-                return {{"StaticEID", std::string("50")},
-                        {"MCTPTargetName", uint8_t{7}}};
-            }
-            if (path == noEndpoint)
-            {
-                return {{"StaticEID", std::string("77")},
-                        {"MCTPTargetName", std::string("Ghost_0")}};
-            }
-            if (path == nonPldm)
-            {
+    EXPECT_CALL(mockedDbusHandler, getEmProperties(_, _))
+        .WillRepeatedly(
+            [&](const char* objPath, const char*) -> pldm::utils::PropertyMap {
+                const std::string path(objPath);
+                if (path == outOfRange)
+                {
+                    return {{"StaticEID", std::string("300")},
+                            {"MCTPTargetName", std::string("Bad_0")}};
+                }
+                if (path == noStatic)
+                {
+                    return {{"MCTPTargetName", std::string("Dyn_0")}};
+                }
+                if (path == badName)
+                {
+                    return {{"StaticEID", std::string("50")},
+                            {"MCTPTargetName", uint8_t{7}}};
+                }
+                if (path == noEndpoint)
+                {
+                    return {{"StaticEID", std::string("77")},
+                            {"MCTPTargetName", std::string("Ghost_0")}};
+                }
                 return {{"StaticEID", std::string("43")},
                         {"MCTPTargetName", std::string("NonPldm_0")}};
-            }
-            // Live endpoint at EID 43 without the PLDM message type.
-            return {{"NetworkId", pldm::NetworkId{1}},
-                    {"EID", uint8_t{43}},
-                    {"SupportedMessageTypes", std::vector<uint8_t>{0x7E}},
-                    {"MediumType",
-                     std::string("xyz.openbmc_project.MCTP.Endpoint."
-                                 "MediaTypes.SMBus")}};
-        });
+            });
+    // Live endpoint at EID 43 without the PLDM message type.
+    EXPECT_CALL(mockedDbusHandler, getDbusPropertiesVariant(_, _, _))
+        .WillRepeatedly(testing::Return(pldm::utils::PropertyMap{
+            {"NetworkId", pldm::NetworkId{1}},
+            {"EID", uint8_t{43}},
+            {"SupportedMessageTypes", std::vector<uint8_t>{0x7E}},
+            {"MediumType", std::string("xyz.openbmc_project.MCTP.Endpoint."
+                                       "MediaTypes.SMBus")}}));
     EXPECT_CALL(mockedDbusHandler, getDbusPropertyVariant(_, _, _))
         .WillRepeatedly(testing::Return(pldm::utils::PropertyValue{std::string(
             "xyz.openbmc_project.MCTP.Endpoint."
@@ -4328,21 +4385,19 @@ TEST(UnifyMctpRegression, BindStaticEid_InvalidAndUnmatchedEntriesAreSkipped)
     EXPECT_TRUE(infoMap.empty());
 }
 
-// `BindStaticEid_ConfigSubtreeThrows_NoBinding`:
-// A mapper failure while collecting PLDMFirmwareDevice configs must be
-// swallowed (nothing to bind), never thrown out of discovery.
-TEST(UnifyMctpRegression, BindStaticEid_ConfigSubtreeThrows_NoBinding)
+// `BindStaticEid_NoConfigSubtree_NoBinding`:
+// While no PLDMFirmwareDevice config is available (entity-manager not up
+// yet: the snapshot is empty) there is nothing to bind, and discovery does
+// not look for endpoints to bind either.
+TEST(UnifyMctpRegression, BindStaticEid_NoConfigSubtree_NoBinding)
 {
     MockdBusHandler mockedDbusHandler;
     TrackingMctpHandler handler;
     auto disc = makeDiscoveryWithMock(mockedDbusHandler, &handler);
 
-    EXPECT_CALL(mockedDbusHandler, getSubtree(_, _, _))
-        .WillRepeatedly(
-            [](const std::string&, int, const std::vector<std::string>&)
-                -> pldm::utils::GetSubTreeResponse {
-                throw sdbusplus::exception::SdBusError(EIO, "mock");
-            });
+    EXPECT_CALL(mockedDbusHandler, getEmSubtree(_, _, _))
+        .WillRepeatedly(testing::Return(pldm::utils::GetSubTreeResponse{}));
+    EXPECT_CALL(mockedDbusHandler, getSubtree(_, _, _)).Times(0);
 
     std::map<pldm::MctpInfo, pldm::Availability> infoMap;
     EXPECT_NO_THROW(
@@ -4403,15 +4458,18 @@ TEST(UnifyMctpRegression, Startup_MapperCallBudget_NoRedundantQueries)
     }
 
     MapperCallBudget budget;
-    EXPECT_CALL(mockedDbusHandler, getSubtree(_, _, _))
+    EXPECT_CALL(mockedDbusHandler, getDirectSubtree(_, _, _))
+        .WillRepeatedly([&](const char*, const std::string&,
+                            const std::vector<std::string>&) {
+            ++budget.mctpPathSubtree;
+            return epSubtree;
+        });
+    // entity-manager configuration is not an ObjectMapper query; the
+    // static-EID sweep's lookup of it is still counted
+    EXPECT_CALL(mockedDbusHandler, getEmSubtree(_, _, _))
         .WillRepeatedly(
-            [&](const std::string& path, int, const std::vector<std::string>&)
+            [&](const std::string&, int, const std::vector<std::string>&)
                 -> pldm::utils::GetSubTreeResponse {
-                if (path == pldm::MCTPPath)
-                {
-                    ++budget.mctpPathSubtree;
-                    return epSubtree;
-                }
                 ++budget.inventorySubtree;
                 return {};
             });
@@ -4441,8 +4499,11 @@ TEST(UnifyMctpRegression, Startup_MapperCallBudget_NoRedundantQueries)
                     {"UUID", std::string("aaaa1111-1111-1111-1111-1111111111") +
                                  std::to_string(entry->second)}};
             }
-            return {{"Name", std::string("MockedDevice")}};
+            return {};
         });
+    EXPECT_CALL(mockedDbusHandler, getEmProperties(_, _))
+        .WillRepeatedly(testing::Return(
+            pldm::utils::PropertyMap{{"Name", std::string("MockedDevice")}}));
     EXPECT_CALL(mockedDbusHandler, getDbusPropertyVariant(_, _, _))
         .WillRepeatedly([](const char*, const char* prop,
                            const char*) -> pldm::utils::PropertyValue {
@@ -4452,7 +4513,7 @@ TEST(UnifyMctpRegression, Startup_MapperCallBudget_NoRedundantQueries)
             }
             return std::string("MctpOverSMBus");
         });
-    EXPECT_CALL(mockedDbusHandler, getAssociatedSubTree(_, _, _, _))
+    EXPECT_CALL(mockedDbusHandler, getEmConfiguredBy(_, _, _, _))
         .WillRepeatedly(testing::Return(pldm::utils::GetAssociatedSubTreeResponse{
             {"/xyz/openbmc_project/inventory/system/board/Mocked_Board/Device",
              {{"xyz.openbmc_project.EntityManager",
@@ -4460,8 +4521,7 @@ TEST(UnifyMctpRegression, Startup_MapperCallBudget_NoRedundantQueries)
 
     auto disc = std::make_unique<pldm::MctpDiscovery>(
         bus, std::initializer_list<pldm::MctpDiscoveryHandlerIntf*>{&handler},
-        "/tmp/mctp-discovery-no-static-endpoints.json", mockedDbusHandler,
-        kFastRetry);
+        "/tmp/mctp-discovery-no-static-endpoints.json", mockedDbusHandler);
 
     // No ownership probes - only getMctpInfos' own configured_by
     // enumeration query. (bindStaticEidConfigurations() would issue a
@@ -4491,21 +4551,16 @@ TEST(UnifyMctpRegression,
     auto& bus = mockedDbusHandler.getBus();
 
     int mctpPathSubtree = 0;
-    EXPECT_CALL(mockedDbusHandler, getSubtree(_, _, _))
-        .WillRepeatedly(
-            [&](const std::string& path, int, const std::vector<std::string>&)
-                -> pldm::utils::GetSubTreeResponse {
-                if (path == pldm::MCTPPath)
-                {
-                    ++mctpPathSubtree;
-                }
-                return {};
-            });
+    EXPECT_CALL(mockedDbusHandler, getDirectSubtree(_, _, _))
+        .WillRepeatedly([&](const char*, const std::string&,
+                            const std::vector<std::string>&) {
+            ++mctpPathSubtree;
+            return pldm::utils::GetSubTreeResponse{};
+        });
 
     auto disc = std::make_unique<pldm::MctpDiscovery>(
         bus, std::initializer_list<pldm::MctpDiscoveryHandlerIntf*>{&handler},
-        "/tmp/mctp-discovery-no-static-endpoints.json", mockedDbusHandler,
-        kFastRetry);
+        "/tmp/mctp-discovery-no-static-endpoints.json", mockedDbusHandler);
 
     ASSERT_EQ(mctpPathSubtree, 1);
 
@@ -4514,7 +4569,7 @@ TEST(UnifyMctpRegression,
     // again (the latter only if a StaticEID config exists, which it does not
     // here, so exactly one further MCTPPath query).
     std::map<pldm::MctpInfo, pldm::Availability> infoMap;
-    EXPECT_TRUE(TestMctpDiscovery::getMctpInfos(*disc, infoMap));
+    TestMctpDiscovery::getMctpInfos(*disc, infoMap);
     EXPECT_EQ(mctpPathSubtree, 2);
 }
 
@@ -4536,14 +4591,13 @@ TEST(UnifyMctpRegression, BindStaticEid_SeesEndpointPublishedAfterStartupProbes)
         "xyz.openbmc_project.Configuration.PLDMFirmwareDevice";
 
     int mctpInterfaceSubtreeCalls = 0;
+    EXPECT_CALL(mockedDbusHandler, getEmSubtree(_, _, _))
+        .WillRepeatedly(testing::Return(pldm::utils::GetSubTreeResponse{
+            {cfgPath, {{"em-service", {fwDeviceIntf}}}}}));
     EXPECT_CALL(mockedDbusHandler, getSubtree(_, _, _))
         .WillRepeatedly([&](const std::string&, int,
                             const std::vector<std::string>& ifaceFilter)
                             -> pldm::utils::GetSubTreeResponse {
-            if (!ifaceFilter.empty() && ifaceFilter.front() == fwDeviceIntf)
-            {
-                return {{cfgPath, {{"em-service", {fwDeviceIntf}}}}};
-            }
             if (!ifaceFilter.empty() &&
                 ifaceFilter.front() == std::string(pldm::MCTPInterface))
             {
@@ -4560,21 +4614,17 @@ TEST(UnifyMctpRegression, BindStaticEid_SeesEndpointPublishedAfterStartupProbes)
             return {};
         });
 
+    EXPECT_CALL(mockedDbusHandler, getEmProperties(_, _))
+        .WillRepeatedly(testing::Return(
+            pldm::utils::PropertyMap{{"StaticEID", std::string("42")},
+                                     {"MCTPTargetName", std::string("VR_0")}}));
     EXPECT_CALL(mockedDbusHandler, getDbusPropertiesVariant(_, _, _))
-        .WillRepeatedly([&](const char*, const char* objPath,
-                            const char*) -> pldm::utils::PropertyMap {
-            if (std::string(objPath) == cfgPath)
-            {
-                return {{"StaticEID", std::string("42")},
-                        {"MCTPTargetName", std::string("VR_0")}};
-            }
-            return {{"NetworkId", pldm::NetworkId{1}},
-                    {"EID", uint8_t{42}},
-                    {"SupportedMessageTypes", std::vector<uint8_t>{0x01}},
-                    {"MediumType",
-                     std::string("xyz.openbmc_project.MCTP.Endpoint."
-                                 "MediaTypes.SMBus")}};
-        });
+        .WillRepeatedly(testing::Return(pldm::utils::PropertyMap{
+            {"NetworkId", pldm::NetworkId{1}},
+            {"EID", uint8_t{42}},
+            {"SupportedMessageTypes", std::vector<uint8_t>{0x01}},
+            {"MediumType", std::string("xyz.openbmc_project.MCTP.Endpoint."
+                                       "MediaTypes.SMBus")}}));
     EXPECT_CALL(mockedDbusHandler, getDbusPropertyVariant(_, _, _))
         .WillRepeatedly(testing::Return(pldm::utils::PropertyValue{std::string(
             "xyz.openbmc_project.MCTP.Endpoint."
@@ -4582,8 +4632,7 @@ TEST(UnifyMctpRegression, BindStaticEid_SeesEndpointPublishedAfterStartupProbes)
 
     auto disc = std::make_unique<pldm::MctpDiscovery>(
         bus, std::initializer_list<pldm::MctpDiscoveryHandlerIntf*>{&handler},
-        "/tmp/mctp-discovery-no-static-endpoints.json", mockedDbusHandler,
-        kFastRetry);
+        "/tmp/mctp-discovery-no-static-endpoints.json", mockedDbusHandler);
 
     const auto& configurations = TestMctpDiscovery::getConfigurations(*disc);
     ASSERT_TRUE(configurations.contains(cfgPath));

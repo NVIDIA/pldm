@@ -50,13 +50,12 @@ std::string stringProp(const pldm::utils::PropertyMap& props,
 }
 
 std::optional<pldm::utils::PropertyMap> getAll(
-    const std::string& service, const std::string& path,
-    const std::string& intf, const pldm::utils::DBusHandlerInterface& bus)
+    const std::string& path, const std::string& intf,
+    const pldm::utils::DBusHandlerInterface& bus)
 {
     try
     {
-        return bus.getDbusPropertiesVariant(service.c_str(), path.c_str(),
-                                            intf.c_str());
+        return bus.getEmProperties(path.c_str(), intf.c_str());
     }
     catch (const std::exception& e)
     {
@@ -66,25 +65,15 @@ std::optional<pldm::utils::PropertyMap> getAll(
     }
 }
 
-std::map<std::string, std::string> objectsWith(
-    const std::string& intf, const pldm::utils::DBusHandlerInterface& bus)
+std::set<std::string> objectsWith(const std::string& intf,
+                                  const pldm::utils::DBusHandlerInterface& bus)
 {
-    std::map<std::string, std::string> out;
-    try
+    std::set<std::string> out;
+    for (const auto& [path, services] :
+         bus.getEmSubtree(inventoryRoot, 0, {intf}))
     {
-        auto subtree = bus.getSubtree(inventoryRoot, 0, {intf});
-        for (const auto& [path, serviceMap] : subtree)
-        {
-            if (!serviceMap.empty())
-            {
-                out.emplace(path, serviceMap.begin()->first);
-            }
-        }
-    }
-    catch (const std::exception& e)
-    {
-        lg2::warning("GetSubTree for {INTF} failed: {ERROR}", "INTF", intf,
-                     "ERROR", e);
+        (void)services;
+        out.insert(path);
     }
     return out;
 }
@@ -191,11 +180,10 @@ std::optional<uint64_t> readNumber(
 
 /** @brief Fill the transport fields of @p dev from its .Transport child
  *         interface, if it has one. */
-void readTransport(Device& dev, const std::string& service,
-                   const std::string& path,
-                   const pldm::utils::DBusHandlerInterface& bus)
+static void readTransport(Device& dev, const std::string& path,
+                          const pldm::utils::DBusHandlerInterface& bus)
 {
-    auto props = getAll(service, path, transportIntf, bus);
+    auto props = getAll(path, transportIntf, bus);
     if (!props)
     {
         return;
@@ -205,9 +193,9 @@ void readTransport(Device& dev, const std::string& service,
 
 /** @brief The device of the NvDevice record @p props at @p path; no name
  *         when the record has none. */
-Device readDevice(const pldm::utils::PropertyMap& props,
-                  const std::string& service, const std::string& path,
-                  const pldm::utils::DBusHandlerInterface& bus)
+static Device readDevice(const pldm::utils::PropertyMap& props,
+                         const std::string& path,
+                         const pldm::utils::DBusHandlerInterface& bus)
 {
     constexpr auto noMax = std::numeric_limits<uint64_t>::max();
     Device dev;
@@ -225,7 +213,7 @@ Device readDevice(const pldm::utils::PropertyMap& props,
         dev.instance =
             readNumber(props, "InstanceNumber", noMax, dev.name, path);
     }
-    readTransport(dev, service, path, bus);
+    readTransport(dev, path, bus);
     return dev;
 }
 
@@ -248,14 +236,14 @@ std::vector<Device> devices(const pldm::utils::DBusHandlerInterface& bus)
     std::vector<Device> out;
     // object path of the first record of each device, for the conflict log
     std::map<std::string, std::string> firstPaths;
-    for (const auto& [path, service] : objectsWith(nvDeviceIntf, bus))
+    for (const auto& path : objectsWith(nvDeviceIntf, bus))
     {
-        auto props = getAll(service, path, nvDeviceIntf, bus);
+        auto props = getAll(path, nvDeviceIntf, bus);
         if (!props)
         {
             continue;
         }
-        Device dev = readDevice(*props, service, path, bus);
+        Device dev = readDevice(*props, path, bus);
         if (dev.name.empty())
         {
             continue;
@@ -326,9 +314,9 @@ bool isParentChassisObject(std::string_view path, const std::string& parent)
 
 std::string platformPrefix(const pldm::utils::DBusHandlerInterface& bus)
 {
-    for (const auto& [path, service] : objectsWith(devicePrefixIntf, bus))
+    for (const auto& path : objectsWith(devicePrefixIntf, bus))
     {
-        if (auto props = getAll(service, path, devicePrefixIntf, bus))
+        if (auto props = getAll(path, devicePrefixIntf, bus))
         {
             return stringProp(*props, "Prefix");
         }
@@ -338,10 +326,10 @@ std::string platformPrefix(const pldm::utils::DBusHandlerInterface& bus)
 
 std::string topChassisPath(const pldm::utils::DBusHandlerInterface& bus)
 {
-    for (const auto& [path, service] : objectsWith(topChassisIntf, bus))
+    for (const auto& path : objectsWith(topChassisIntf, bus))
     {
         if (std::optional<pldm::utils::PropertyMap> props =
-                getAll(service, path, topChassisIntf, bus))
+                getAll(path, topChassisIntf, bus))
         {
             const std::string chassis = stringProp(*props, "Chassis");
             if (chassis.empty())
@@ -355,11 +343,11 @@ std::string topChassisPath(const pldm::utils::DBusHandlerInterface& bus)
 }
 
 std::map<uint16_t, std::string> idNameMap(
-    const std::string& service, const std::string& path,
-    const std::string& intf, const pldm::utils::DBusHandlerInterface& bus)
+    const std::string& path, const std::string& intf,
+    const pldm::utils::DBusHandlerInterface& bus)
 {
     std::map<uint16_t, std::string> out;
-    auto props = getAll(service, path, intf, bus);
+    auto props = getAll(path, intf, bus);
     if (!props)
     {
         return out;
@@ -381,11 +369,11 @@ std::map<uint16_t, std::string> idNameMap(
 }
 
 std::map<uint16_t, std::string> nameIdMap(
-    const std::string& service, const std::string& path,
-    const std::string& intf, const pldm::utils::DBusHandlerInterface& bus)
+    const std::string& path, const std::string& intf,
+    const pldm::utils::DBusHandlerInterface& bus)
 {
     std::map<uint16_t, std::string> out;
-    auto props = getAll(service, path, intf, bus);
+    auto props = getAll(path, intf, bus);
     if (!props)
     {
         return out;
@@ -407,16 +395,15 @@ namespace
 
 /** @brief The role -> name map of the SensorRoles child interface @p intf
  *         of the PLDMDevice record @p recordName at @p path. */
-std::map<std::string, std::string> sensorRoleMap(
-    const std::string& service, const std::string& path,
-    const std::string& intf, const std::string& recordName,
-    const pldm::utils::DBusHandlerInterface& bus)
+static std::map<std::string, std::string> sensorRoleMap(
+    const std::string& path, const std::string& intf,
+    const std::string& recordName, const pldm::utils::DBusHandlerInterface& bus)
 {
     static constexpr std::array<std::string_view, 4> knownRoles{
         primaryTemperatureSensor, primaryPowerControl, primaryPowerSensor,
         primaryCpupowerSensor};
     std::map<std::string, std::string> out;
-    auto props = getAll(service, path, intf, bus);
+    auto props = getAll(path, intf, bus);
     if (!props)
     {
         return out;
@@ -489,9 +476,9 @@ void applyPolicy(PldmDevice& out, const std::string& deviceName,
     // name this one
     std::vector<pldm::utils::PropertyMap> general;
     std::vector<pldm::utils::PropertyMap> named;
-    for (const auto& [path, service] : policies)
+    for (const auto& path : policies)
     {
-        auto props = getAll(service, path, pldmPolicyIntf, bus);
+        auto props = getAll(path, pldmPolicyIntf, bus);
         if (!props || stringProp(*props, "Kind") != dev->kind)
         {
             continue;
@@ -549,29 +536,28 @@ std::optional<PldmDevice> pldmDevice(
     const std::string& deviceName, const pldm::utils::DBusHandlerInterface& bus)
 {
     const std::string recordName = deviceName + pldmSuffix;
-    for (const auto& [path, service] : objectsWith(pldmDeviceIntf, bus))
+    for (const auto& path : objectsWith(pldmDeviceIntf, bus))
     {
-        auto props = getAll(service, path, pldmDeviceIntf, bus);
+        auto props = getAll(path, pldmDeviceIntf, bus);
         if (!props || stringProp(*props, "Name") != recordName)
         {
             continue;
         }
         PldmDevice out;
         const std::string base(pldmDeviceIntf);
-        out.components =
-            nameIdMap(service, path, base + ".UpdateableComponents", bus);
+        out.components = nameIdMap(path, base + ".UpdateableComponents", bus);
         for (auto& [id, name] :
-             nameIdMap(service, path, base + ".FWInventoryOnlyComponent", bus))
+             nameIdMap(path, base + ".FWInventoryOnlyComponent", bus))
         {
             out.inventoryOnly.insert(id);
             out.components.emplace(id, std::move(name));
         }
-        out.auxNames = nameIdMap(service, path, base + ".SensorAuxNames", bus);
+        out.auxNames = nameIdMap(path, base + ".SensorAuxNames", bus);
         out.downstreamDevices =
-            nameIdMap(service, path, base + ".DownstreamDevices", bus);
-        out.ports = idNameMap(service, path, base + ".Ports", bus);
-        out.sensorRoles = sensorRoleMap(service, path, base + ".SensorRoles",
-                                        recordName, bus);
+            nameIdMap(path, base + ".DownstreamDevices", bus);
+        out.ports = idNameMap(path, base + ".Ports", bus);
+        out.sensorRoles =
+            sensorRoleMap(path, base + ".SensorRoles", recordName, bus);
         out.networkAdapter = stringProp(*props, "NetworkAdapter");
         out.portMaxSpeed = pldm::utils::numberProp(*props, "PortMaxSpeedMBps");
         out.firmwareName = stringProp(*props, "FirmwareName");

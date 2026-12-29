@@ -279,7 +279,7 @@ static void seedRefreshEidsFromStaticConfig(std::set<mctp_eid_t>& refreshEidSet,
         pldm::utils::GetSubTreeResponse subtree;
         try
         {
-            subtree = pldm::utils::DBusHandler().getSubtree(
+            subtree = pldm::utils::DBusHandler().getEmSubtree(
                 "/xyz/openbmc_project/inventory", 0, {intf});
         }
         catch (const std::exception& e)
@@ -296,13 +296,12 @@ static void seedRefreshEidsFromStaticConfig(std::set<mctp_eid_t>& refreshEidSet,
             {
                 continue;
             }
-            const std::string service = serviceMap.begin()->first;
 
             pldm::utils::PropertyMap props;
             try
             {
-                props = pldm::utils::DBusHandler().getDbusPropertiesVariant(
-                    service.c_str(), objPath.c_str(), intf);
+                props = pldm::utils::DBusHandler().getEmProperties(
+                    objPath.c_str(), intf);
             }
             catch (const std::exception& e)
             {

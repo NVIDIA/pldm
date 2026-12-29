@@ -540,7 +540,7 @@ MctpInfo namedMctpInfo(eid endpointEid, const std::string& name)
                     std::nullopt);
 }
 
-/** @brief getSubtree answer: the subtree of @p subtrees for the interface
+/** @brief getEmSubtree answer: the subtree of @p subtrees for the interface
  *         asked for, none for any other. */
 auto subtreeAnswer(
     std::map<std::string, pldm::utils::GetSubTreeResponse> subtrees)
@@ -567,24 +567,24 @@ auto subtreeAnswer(
 TEST_F(TerminusManagerPrivateTest, loadTerminusConfigFromEmNoDevices)
 {
     using ::testing::_;
-    using ::testing::Throw;
 
     MockdBusHandler dbus;
-    EXPECT_CALL(dbus, getSubtree(_, _, _))
-        .WillRepeatedly(Throw(std::runtime_error("no devices")));
+    // entity-manager has no device records (or is not up yet)
+    EXPECT_CALL(dbus, getEmSubtree(_, _, _))
+        .WillRepeatedly(testing::Return(pldm::utils::GetSubTreeResponse{}));
     const Configurations configurations{
         {"/cfg/HGX_CPU_0", namedMctpInfo(14, "HGX_CPU_0")}};
     terminusManager.loadTerminusConfigFromEm(configurations, dbus);
     EXPECT_TRUE(terminusManager.eidToTerminusConfigMap.empty());
     ::testing::Mock::VerifyAndClearExpectations(&dbus);
 
-    // A failed GetSubTree reads as no devices, so the endpoint counts as
-    // read: the next batch does not query D-Bus again for it.
-    EXPECT_CALL(dbus, getSubtree(_, _, _)).Times(0);
+    // No devices is an answer, so the endpoint counts as read: the next
+    // batch does not query entity-manager again for it.
+    EXPECT_CALL(dbus, getEmSubtree(_, _, _)).Times(0);
     terminusManager.loadTerminusConfigFromEm(configurations, dbus);
 
     // Endpoints without a resolved name do not query D-Bus at all.
-    EXPECT_CALL(dbus, getSubtree(_, _, _)).Times(0);
+    EXPECT_CALL(dbus, getEmSubtree(_, _, _)).Times(0);
     MctpInfo unnamed = namedMctpInfo(15, "");
     std::get<4>(unnamed) = std::nullopt;
     terminusManager.loadTerminusConfigFromEm({{"/cfg/X", unnamed}}, dbus);
@@ -594,7 +594,8 @@ TEST_F(TerminusManagerPrivateTest, loadTerminusConfigFromEmNoDevices)
 // MctpDiscovery hands each batch of configured endpoints to the platform-mc
 // Manager, which forwards it to TerminusManager::loadTerminusConfigFromEm()
 // with pldmd's D-Bus. The endpoint names no device of any platform, so the
-// read finds no config whatever the bus has; it still counts as read.
+// read finds no config whatever the bus has; it still counts as read when
+// entity-manager answered.
 TEST_F(TerminusManagerPrivateTest, managerHandleConfigurationsReadsTheirConfig)
 {
     pldm::fw_update::Manager fwUpdateManager(nullptr, event, reqHandler,
@@ -609,9 +610,13 @@ TEST_F(TerminusManagerPrivateTest, managerHandleConfigurationsReadsTheirConfig)
         {{"/cfg/UT_NoDevice_0", namedMctpInfo(0xF0, "UT_NoDevice_0")},
          {"/cfg/X", unnamed}});
 
-    // The named endpoint is read; the unnamed one is not read at all.
-    const std::set<std::pair<std::string, mctp_eid_t>> read{
-        {"UT_NoDevice_0", 0xF0}};
+    // The named endpoint is read, if entity-manager could be asked: while it
+    // cannot, nothing counts as read. The unnamed one is not read at all.
+    std::set<std::pair<std::string, mctp_eid_t>> read;
+    if (pldm::utils::DBusHandler().emReachable())
+    {
+        read.emplace("UT_NoDevice_0", 0xF0);
+    }
     EXPECT_EQ(read, tm.emConfigEndpointsRead);
 }
 
@@ -635,13 +640,12 @@ pldm::utils::GetSubTreeResponse subtreeOf(const std::vector<std::string>& paths,
     return subtree;
 }
 
-/** @brief getDbusPropertiesVariant answer from @p props, keyed by
+/** @brief getEmProperties answer from @p props, keyed by
  *         "<path>|<interface>"; throws for anything else, like GetAll of an
  *         interface the object does not have. */
 auto propertiesAnswer(std::map<std::string, pldm::utils::PropertyMap> props)
 {
-    return [props = std::move(props)](const char*, const char* path,
-                                      const char* intf) {
+    return [props = std::move(props)](const char* path, const char* intf) {
         auto it = props.find(std::string(path) + "|" + intf);
         if (it == props.end())
         {
@@ -652,6 +656,61 @@ auto propertiesAnswer(std::map<std::string, pldm::utils::PropertyMap> props)
 }
 
 } // namespace
+
+TEST_F(TerminusManagerPrivateTest,
+       unreachableEmLeavesEndpointUnreadUntilItAnswers)
+{
+    using ::testing::_;
+    using ::testing::Invoke;
+
+    const std::string topo0 = "/inventory/platform/HGX_CPU_0";
+    const std::string entity0 = "/inventory/board/HGX_IRoT_CPU_0";
+    const std::string prefix = "/inventory/platform/Nvidia/DevicePrefix";
+    const std::map<std::string, pldm::utils::PropertyMap> props{
+        {topo0 + "|" + nvDeviceIntf,
+         {{"Name", std::string("HGX_CPU_0")},
+          {"Kind", std::string("cpu")},
+          {"Instance", uint64_t{0}},
+          {"EID", uint64_t{14}},
+          {"ParentChassis", std::string("HGX_ProcessorModule_0")}}},
+        {entity0 + "|" + nvDeviceIntf,
+         {{"Name", std::string("HGX_CPU_0")},
+          {"Kind", std::string("cpu")},
+          {"InstanceNumber", uint64_t{0}},
+          {"EID", uint64_t{14}}}},
+        {prefix + "|" + devicePrefixIntf,
+         {{"Name", std::string("DevicePrefix")},
+          {"Prefix", std::string("HGX_")}}}};
+    const Configurations configurations{
+        {"/cfg/HGX_CPU_0", namedMctpInfo(14, "HGX_CPU_0")}};
+
+    MockdBusHandler dbus;
+
+    // entity-manager cannot be read: the empty answer is not a read
+    dbus.reachable = false;
+    EXPECT_CALL(dbus, getEmSubtree(_, _, _))
+        .WillRepeatedly(testing::Return(pldm::utils::GetSubTreeResponse{}));
+    terminusManager.loadTerminusConfigFromEm(configurations, dbus);
+    EXPECT_TRUE(terminusManager.emConfigEndpointsRead.empty());
+    EXPECT_TRUE(terminusManager.eidToTerminusConfigMap.empty());
+    ::testing::Mock::VerifyAndClearExpectations(&dbus);
+
+    // it answers: the next batch reads the endpoint again, applies its
+    // configuration, and only then does it count as read
+    dbus.reachable = true;
+    EXPECT_CALL(dbus, getEmSubtree(_, _, _))
+        .WillRepeatedly(Invoke(subtreeAnswer(
+            {{nvDeviceIntf, subtreeOf({topo0, entity0}, nvDeviceIntf)},
+             {devicePrefixIntf, subtreeOf({prefix}, devicePrefixIntf)}})));
+    EXPECT_CALL(dbus, getEmProperties(_, _))
+        .WillRepeatedly(Invoke(propertiesAnswer(props)));
+    terminusManager.loadTerminusConfigFromEm(configurations, dbus);
+    EXPECT_EQ(terminusManager.emConfigEndpointsRead.size(), 1u);
+    ASSERT_TRUE(terminusManager.eidToTerminusConfigMap.contains(14));
+    const auto& config = terminusManager.eidToTerminusConfigMap.at(14);
+    EXPECT_EQ(0, std::get<0>(config));
+    EXPECT_EQ("ProcessorModule_0", std::get<1>(config));
+}
 
 TEST_F(TerminusManagerPrivateTest,
        loadTerminusConfigFromEmDerivesCpuFromNvDevice)
@@ -696,12 +755,12 @@ TEST_F(TerminusManagerPrivateTest,
           {"Prefix", std::string("HGX_")}}}};
 
     MockdBusHandler dbus;
-    EXPECT_CALL(dbus, getSubtree(_, _, _))
+    EXPECT_CALL(dbus, getEmSubtree(_, _, _))
         .WillRepeatedly(Invoke(subtreeAnswer(
             {{nvDeviceIntf,
               subtreeOf({topo0, entity0, topo1, gpu}, nvDeviceIntf)},
              {devicePrefixIntf, subtreeOf({prefix}, devicePrefixIntf)}})));
-    EXPECT_CALL(dbus, getDbusPropertiesVariant(_, _, _))
+    EXPECT_CALL(dbus, getEmProperties(_, _))
         .WillRepeatedly(Invoke(propertiesAnswer(props)));
 
     // HGX_CPU_0 is reachable over a second medium as EID 34
@@ -754,14 +813,13 @@ TEST_F(TerminusManagerPrivateTest,
         {cpu0 + "|" + nvDeviceIntf, cpuDevice("HGX_CPU_0", 14, 0)},
         {cpu1 + "|" + nvDeviceIntf, cpuDevice("HGX_CPU_1", 24, 1)}};
     ::testing::NiceMock<MockdBusHandler> dbus;
-    ON_CALL(dbus, getSubtree(_, _, _))
+    ON_CALL(dbus, getEmSubtree(_, _, _))
         .WillByDefault(Invoke(subtreeAnswer(
             {{nvDeviceIntf, subtreeOf({cpu0, cpu1}, nvDeviceIntf)}})));
-    ON_CALL(dbus, getDbusPropertiesVariant(_, _, _))
-        .WillByDefault(Invoke(
-            [&props](const char* service, const char* path, const char* intf) {
-                return propertiesAnswer(props)(service, path, intf);
-            }));
+    ON_CALL(dbus, getEmProperties(_, _))
+        .WillByDefault(Invoke([&props](const char* path, const char* intf) {
+            return propertiesAnswer(props)(path, intf);
+        }));
     const auto config = [this](mctp_eid_t eid) {
         auto it = terminusManager.eidToTerminusConfigMap.find(eid);
         return it == terminusManager.eidToTerminusConfigMap.end()
@@ -772,15 +830,15 @@ TEST_F(TerminusManagerPrivateTest,
     // The first batch reads EM.
     const auto cpu0Usb = namedMctpInfo(14, "HGX_CPU_0");
     Configurations configurations{{"/cfg/HGX_CPU_0", cpu0Usb}};
-    EXPECT_CALL(dbus, getSubtree(_, _, _)).Times(AtLeast(1));
+    EXPECT_CALL(dbus, getEmSubtree(_, _, _)).Times(AtLeast(1));
     terminusManager.loadTerminusConfigFromEm(configurations, dbus);
     EXPECT_EQ("ProcessorModule_0", config(14));
     ::testing::Mock::VerifyAndClearExpectations(&dbus);
 
     // The same batch again does not, though HGX_CPU_0 has no terminus (its
     // SetTID failed), nor once it has one that failed to initialize.
-    EXPECT_CALL(dbus, getSubtree(_, _, _)).Times(0);
-    EXPECT_CALL(dbus, getDbusPropertiesVariant(_, _, _)).Times(0);
+    EXPECT_CALL(dbus, getEmSubtree(_, _, _)).Times(0);
+    EXPECT_CALL(dbus, getEmProperties(_, _)).Times(0);
     terminusManager.loadTerminusConfigFromEm(configurations, dbus);
     ASSERT_TRUE(terminusManager.mapTid(cpu0Usb, 14).has_value());
     UUID uuid(std::get<1>(cpu0Usb));
@@ -793,7 +851,7 @@ TEST_F(TerminusManagerPrivateTest,
     // NvDevice of HGX_CPU_0 is not read.
     props[cpu0 + "|" + nvDeviceIntf] = cpuDevice("HGX_CPU_0", 14, 5);
     configurations.emplace("/cfg/HGX_CPU_1", namedMctpInfo(24, "HGX_CPU_1"));
-    EXPECT_CALL(dbus, getSubtree(_, _, _)).Times(AtLeast(1));
+    EXPECT_CALL(dbus, getEmSubtree(_, _, _)).Times(AtLeast(1));
     terminusManager.loadTerminusConfigFromEm(configurations, dbus);
     EXPECT_EQ("ProcessorModule_0", config(14));
     EXPECT_EQ("ProcessorModule_1", config(24));
@@ -802,14 +860,14 @@ TEST_F(TerminusManagerPrivateTest,
     // So does a known name with a new EID: the device on a second medium.
     configurations.emplace("/cfg/HGX_CPU_0_pcie",
                            namedMctpInfo(34, "HGX_CPU_0"));
-    EXPECT_CALL(dbus, getSubtree(_, _, _)).Times(AtLeast(1));
+    EXPECT_CALL(dbus, getEmSubtree(_, _, _)).Times(AtLeast(1));
     terminusManager.loadTerminusConfigFromEm(configurations, dbus);
     EXPECT_EQ("ProcessorModule_5", config(34));
     EXPECT_EQ("ProcessorModule_0", config(14));
     ::testing::Mock::VerifyAndClearExpectations(&dbus);
 
     // force reads every named endpoint again.
-    EXPECT_CALL(dbus, getSubtree(_, _, _)).Times(AtLeast(1));
+    EXPECT_CALL(dbus, getEmSubtree(_, _, _)).Times(AtLeast(1));
     terminusManager.loadTerminusConfigFromEm(configurations, dbus,
                                              /*force=*/true);
     EXPECT_EQ("ProcessorModule_5", config(14));
@@ -914,14 +972,13 @@ TEST_F(TerminusManagerPrivateTest, loadTerminusConfigFromEmAppliesLateConfigs)
         {cpu0 + "|" + nvDeviceIntf, cpuDevice("HGX_CPU_0", 14, 0)},
         {cpu1 + "|" + nvDeviceIntf, cpuDevice("HGX_CPU_1", 24, 1)}};
     ::testing::NiceMock<MockdBusHandler> dbus;
-    ON_CALL(dbus, getSubtree(_, _, _))
+    ON_CALL(dbus, getEmSubtree(_, _, _))
         .WillByDefault(Invoke(subtreeAnswer(
             {{nvDeviceIntf, subtreeOf({cpu0, cpu1}, nvDeviceIntf)}})));
-    ON_CALL(dbus, getDbusPropertiesVariant(_, _, _))
-        .WillByDefault(Invoke(
-            [&props](const char* service, const char* path, const char* intf) {
-                return propertiesAnswer(props)(service, path, intf);
-            }));
+    ON_CALL(dbus, getEmProperties(_, _))
+        .WillByDefault(Invoke([&props](const char* path, const char* intf) {
+            return propertiesAnswer(props)(path, intf);
+        }));
 
     terminusManager.loadTerminusConfigFromEm(configurations, dbus);
 
@@ -945,12 +1002,12 @@ TEST_F(TerminusManagerPrivateTest, loadTerminusConfigFromEmAppliesLateConfigs)
     // InterfacesAdded signal of the NvDevice reloads the config of the
     // terminus it names, which is still being initialized.
     props[cpu0 + "|" + nvDeviceIntf] = cpuDevice("HGX_CPU_0", 14, 2);
-    EXPECT_CALL(dbus, getSubtree(_, _, _)).Times(0);
+    EXPECT_CALL(dbus, getEmSubtree(_, _, _)).Times(0);
     terminusManager.loadTerminusConfigFromEm(configurations, dbus);
     EXPECT_EQ(fromNvDevice0, configOf(*termini[14]));
     ::testing::Mock::VerifyAndClearExpectations(&dbus);
 
-    EXPECT_CALL(dbus, getSubtree(_, _, _)).Times(::testing::AtLeast(1));
+    EXPECT_CALL(dbus, getEmSubtree(_, _, _)).Times(::testing::AtLeast(1));
     terminusManager.reloadTerminusConfig(14, dbus);
     const platform_mc::TerminusConfigEntry late0{2, "ProcessorModule_2", 0};
     EXPECT_EQ(late0, terminusManager.eidToTerminusConfigMap.at(14));
@@ -959,7 +1016,7 @@ TEST_F(TerminusManagerPrivateTest, loadTerminusConfigFromEmAppliesLateConfigs)
     ::testing::Mock::VerifyAndClearExpectations(&dbus);
 
     // The initialized terminus is not reloaded.
-    EXPECT_CALL(dbus, getSubtree(_, _, _)).Times(0);
+    EXPECT_CALL(dbus, getEmSubtree(_, _, _)).Times(0);
     terminusManager.reloadTerminusConfig(24, dbus);
     EXPECT_EQ(old1, configOf(*termini[24]));
 }
@@ -972,7 +1029,7 @@ TEST_F(TerminusManagerPrivateTest, reloadTerminusConfigReadsTheEndpointDevice)
     const std::string cpu0 = "/inventory/platform/HGX_CPU_0";
     bool published = false;
     ::testing::NiceMock<MockdBusHandler> dbus;
-    ON_CALL(dbus, getSubtree(_, _, _))
+    ON_CALL(dbus, getEmSubtree(_, _, _))
         .WillByDefault(
             Invoke([&published, cpu0](const std::string& path, int depth,
                                       const std::vector<std::string>& intfs) {
@@ -982,7 +1039,7 @@ TEST_F(TerminusManagerPrivateTest, reloadTerminusConfigReadsTheEndpointDevice)
                     {{nvDeviceIntf,
                       subtreeOf(devices, nvDeviceIntf)}})(path, depth, intfs);
             }));
-    ON_CALL(dbus, getDbusPropertiesVariant(_, _, _))
+    ON_CALL(dbus, getEmProperties(_, _))
         .WillByDefault(Invoke(propertiesAnswer(
             {{cpu0 + "|" + nvDeviceIntf, cpuDevice("HGX_CPU_0", 14, 0)}})));
 
@@ -991,7 +1048,7 @@ TEST_F(TerminusManagerPrivateTest, reloadTerminusConfigReadsTheEndpointDevice)
     MctpInfo unnamed = namedMctpInfo(15, "");
     std::get<4>(unnamed) = std::nullopt;
     ASSERT_TRUE(terminusManager.mapTid(unnamed, 15).has_value());
-    EXPECT_CALL(dbus, getSubtree(_, _, _)).Times(0);
+    EXPECT_CALL(dbus, getEmSubtree(_, _, _)).Times(0);
     terminusManager.reloadTerminusConfig(14, dbus);
     terminusManager.reloadTerminusConfig(15, dbus);
     EXPECT_TRUE(terminusManager.eidToTerminusConfigMap.empty());
@@ -1006,18 +1063,18 @@ TEST_F(TerminusManagerPrivateTest, reloadTerminusConfigReadsTheEndpointDevice)
     termini[14] = std::make_shared<platform_mc::Terminus>(
         14, 1 << PLDM_BASE | 1 << PLDM_PLATFORM, uuid, terminusManager);
     const Configurations configurations{{"/cfg/HGX_CPU_0", mctpInfo}};
-    EXPECT_CALL(dbus, getSubtree(_, _, _)).Times(::testing::AtLeast(1));
+    EXPECT_CALL(dbus, getEmSubtree(_, _, _)).Times(::testing::AtLeast(1));
     terminusManager.loadTerminusConfigFromEm(configurations, dbus);
     EXPECT_TRUE(terminusManager.eidToTerminusConfigMap.empty());
     ::testing::Mock::VerifyAndClearExpectations(&dbus);
 
     published = true;
-    EXPECT_CALL(dbus, getSubtree(_, _, _)).Times(0);
+    EXPECT_CALL(dbus, getEmSubtree(_, _, _)).Times(0);
     terminusManager.loadTerminusConfigFromEm(configurations, dbus);
     EXPECT_TRUE(terminusManager.eidToTerminusConfigMap.empty());
     ::testing::Mock::VerifyAndClearExpectations(&dbus);
 
-    EXPECT_CALL(dbus, getSubtree(_, _, _)).Times(::testing::AtLeast(1));
+    EXPECT_CALL(dbus, getEmSubtree(_, _, _)).Times(::testing::AtLeast(1));
     terminusManager.reloadTerminusConfig(14, dbus);
     const platform_mc::TerminusConfigEntry device{0, "ProcessorModule_0", 0};
     EXPECT_EQ(device, terminusManager.eidToTerminusConfigMap.at(14));
@@ -1026,7 +1083,7 @@ TEST_F(TerminusManagerPrivateTest, reloadTerminusConfigReadsTheEndpointDevice)
 
     // Once it is initialized, a reload leaves it and EM alone.
     termini[14]->initialized = true;
-    EXPECT_CALL(dbus, getSubtree(_, _, _)).Times(0);
+    EXPECT_CALL(dbus, getEmSubtree(_, _, _)).Times(0);
     terminusManager.reloadTerminusConfig(14, dbus);
     EXPECT_EQ(device, configOf(*termini[14]));
     ::testing::Mock::VerifyAndClearExpectations(&dbus);
@@ -1036,7 +1093,7 @@ TEST_F(TerminusManagerPrivateTest, reloadTerminusConfigReadsTheEndpointDevice)
     ASSERT_TRUE(
         terminusManager.mapTid(namedMctpInfo(34, "HGX_CPU_0"), 34).has_value());
     ASSERT_FALSE(termini.contains(34));
-    EXPECT_CALL(dbus, getSubtree(_, _, _)).Times(::testing::AtLeast(1));
+    EXPECT_CALL(dbus, getEmSubtree(_, _, _)).Times(::testing::AtLeast(1));
     terminusManager.reloadTerminusConfig(34, dbus);
     EXPECT_EQ(device, terminusManager.eidToTerminusConfigMap.at(34));
 }

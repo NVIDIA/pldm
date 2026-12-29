@@ -1,5 +1,6 @@
 #include "utils.hpp"
 
+#include "common/em_direct.hpp"
 #include "start_lifetime_as.hpp"
 
 #include <fcntl.h>
@@ -527,21 +528,63 @@ PropertyValue DBusHandler::getDbusPropertyVariant(
     return bus.call(method, dbusTimeout).unpack<PropertyValue>();
 }
 
-GetAssociatedSubTreeResponse DBusHandler::getAssociatedSubTree(
-    const sdbusplus::object_path& objectPath,
-    const sdbusplus::object_path& subtree, int depth,
-    const std::vector<std::string>& ifaceList) const
+PropertyValue DBusHandler::getDbusPropertyVariant(
+    const char* serviceName, const char* objPath, const char* dbusProp,
+    const char* dbusInterface) const
 {
     auto& bus = DBusHandler::getBus();
-    auto method = bus.new_method_call(
-        ObjectMapper::default_service, ObjectMapper::instance_path,
-        ObjectMapper::interface, "GetAssociatedSubTree");
-    method.append(objectPath, subtree, depth, ifaceList);
-    auto reply = bus.call(method, dbusTimeout);
-    GetAssociatedSubTreeResponse response;
-    reply.read(response);
+    auto method =
+        bus.new_method_call(serviceName, objPath, dbusProperties, "Get");
+    method.append(dbusInterface, dbusProp);
+    return bus.call(method, dbusTimeout).unpack<PropertyValue>();
+}
 
-    return response;
+GetSubTreeResponse DBusHandler::getDirectSubtree(
+    const char* service, const std::string& path,
+    const std::vector<std::string>& ifaceList) const
+{
+    // A service that is not on the bus (yet) is an error too, not an empty
+    // answer: the caller retries a failed listing, and an endpoint
+    // published before the service started sends no signal.
+    return em_direct::Snapshot(getManagedObj(service, path.c_str()), service)
+        .subtree(path, 0, ifaceList);
+}
+
+bool DBusHandler::emReachable() const
+{
+    return em_direct::Cache::instance().reachable();
+}
+
+GetSubTreeResponse DBusHandler::getEmSubtree(
+    const std::string& path, int depth,
+    const std::vector<std::string>& ifaceList) const
+{
+    return em_direct::Cache::instance().get()->subtree(path, depth, ifaceList);
+}
+
+PropertyMap DBusHandler::getEmProperties(const char* objPath,
+                                         const char* interface) const
+{
+    const auto snapshot = em_direct::Cache::instance().get();
+    if (const auto* props = snapshot->properties(objPath, interface))
+    {
+        return *props;
+    }
+    // Same answer a GetAll gives for an object or interface the service
+    // does not have; callers rely on it to find the end of an interface
+    // sequence (Components0, Components1, ...).
+    throw sdbusplus::exception::SdBusError(
+        ENOENT, std::format("entity-manager has no interface '{}' on "
+                            "object '{}'",
+                            interface, objPath)
+                    .c_str());
+}
+
+GetAssociatedSubTreeResponse DBusHandler::getEmConfiguredBy(
+    const std::string& endpointPath, const std::string& subtree, int depth,
+    const std::vector<std::string>& ifaceList) const
+{
+    return em_direct::configuredByTree(endpointPath, subtree, depth, ifaceList);
 }
 
 ObjectValueTree DBusHandler::getManagedObj(const char* service,
@@ -551,7 +594,7 @@ ObjectValueTree DBusHandler::getManagedObj(const char* service,
     auto method = bus.new_method_call(service, rootPath,
                                       "org.freedesktop.DBus.ObjectManager",
                                       "GetManagedObjects");
-    return bus.call(method).unpack<ObjectValueTree>();
+    return bus.call(method, dbusTimeout).unpack<ObjectValueTree>();
 }
 
 PropertyMap DBusHandler::getDbusPropertiesVariant(

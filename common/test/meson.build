@@ -1,6 +1,6 @@
 common_test_src = declare_dependency(sources: ['../utils.cpp'])
 
-tests = ['pldm_utils_test']
+tests = ['pldm_utils_test', 'em_direct_test']
 pldm_utils_extra_sources = ['types_match_entry_coverage.cpp']
 
 foreach t : tests
@@ -115,6 +115,7 @@ test(
         'readHostEID_test',
         'readHostEID_test.cpp',
         implicit_include_directories: false,
+        include_directories: [include_directories('../..')],
         dependencies: [
             gtest,
             libpldm_dep,

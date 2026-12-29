@@ -18,6 +18,7 @@
 
 #include "libpldm/firmware_update.h"
 
+#include "common/em_direct.hpp"
 #include "common/utils.hpp"
 
 #include <phosphor-logging/lg2.hpp>
@@ -109,7 +110,6 @@ uint16_t extractUint16(const pldm::utils::PropertyValue& v)
  *  list so firmware inventory can publish the inventory/activation
  *  associations the Redfish layer needs.
  *
- *  @param[in]  service      - D-Bus service owning the object
  *                             (entity-manager)
  *  @param[in]  objPath      - PLDMFirmwareDevice object path
  *  @param[in]  baseIntf     - Configuration.PLDMFirmwareDevice interface
@@ -121,9 +121,8 @@ uint16_t extractUint16(const pldm::utils::PropertyValue& v)
  *                             downstreamDeviceComponentId
  */
 void unpackComponents(
-    const std::string& service, const std::string& objPath,
-    const std::string& baseIntf, CreateComponentIdNameMap& emComponents,
-    ComponentIdNameMap& idNameMap,
+    const std::string& objPath, const std::string& baseIntf,
+    CreateComponentIdNameMap& emComponents, ComponentIdNameMap& idNameMap,
     std::map<DownstreamDeviceIndex, DownstreamDeviceConfig>& downstreamDevices)
 {
     // Probe contiguous child interfaces Components0, Components1, ... until
@@ -136,8 +135,8 @@ void unpackComponents(
         pldm::utils::PropertyMap cprops;
         try
         {
-            cprops = pldm::utils::DBusHandler().getDbusPropertiesVariant(
-                service.c_str(), objPath.c_str(), compIntf.c_str());
+            cprops = pldm::utils::DBusHandler().getEmProperties(
+                objPath.c_str(), compIntf.c_str());
         }
         catch (const std::exception&)
         {
@@ -379,7 +378,7 @@ std::optional<DeviceComponentInfo> fetchComponentInfo(
     pldm::utils::GetSubTreeResponse subtree;
     try
     {
-        subtree = pldm::utils::DBusHandler().getSubtree(
+        subtree = pldm::utils::DBusHandler().getEmSubtree(
             "/xyz/openbmc_project/inventory", 0, {pldmFwDeviceIntf});
     }
     catch (const std::exception& e)
@@ -396,13 +395,12 @@ std::optional<DeviceComponentInfo> fetchComponentInfo(
         {
             continue;
         }
-        const std::string service = serviceMap.begin()->first;
 
         pldm::utils::PropertyMap props;
         try
         {
-            props = pldm::utils::DBusHandler().getDbusPropertiesVariant(
-                service.c_str(), objPath.c_str(), pldmFwDeviceIntf);
+            props = pldm::utils::DBusHandler().getEmProperties(
+                objPath.c_str(), pldmFwDeviceIntf);
         }
         catch (const std::exception& e)
         {
@@ -424,7 +422,7 @@ std::optional<DeviceComponentInfo> fetchComponentInfo(
         }
 
         DeviceComponentInfo info;
-        unpackComponents(service, objPath, pldmFwDeviceIntf, info.emComponents,
+        unpackComponents(objPath, pldmFwDeviceIntf, info.emComponents,
                          info.idNameMap, info.downstreamDevices);
         return info;
     }
@@ -481,7 +479,7 @@ std::set<std::string> fetchConfiguredFirmwareTargets()
     pldm::utils::GetSubTreeResponse subtree;
     try
     {
-        subtree = pldm::utils::DBusHandler().getSubtree(
+        subtree = pldm::utils::DBusHandler().getEmSubtree(
             "/xyz/openbmc_project/inventory", 0, {pldmFwDeviceIntf});
     }
     catch (const std::exception& e)
@@ -498,13 +496,12 @@ std::set<std::string> fetchConfiguredFirmwareTargets()
         {
             continue;
         }
-        const std::string service = serviceMap.begin()->first;
 
         pldm::utils::PropertyMap props;
         try
         {
-            props = pldm::utils::DBusHandler().getDbusPropertiesVariant(
-                service.c_str(), objPath.c_str(), pldmFwDeviceIntf);
+            props = pldm::utils::DBusHandler().getEmProperties(
+                objPath.c_str(), pldmFwDeviceIntf);
         }
         catch (const std::exception& e)
         {
@@ -529,8 +526,8 @@ std::set<std::string> fetchConfiguredFirmwareTargets()
         ComponentIdNameMap idNameMap;
         std::map<DownstreamDeviceIndex, DownstreamDeviceConfig>
             downstreamDevices;
-        unpackComponents(service, objPath, pldmFwDeviceIntf, emComponents,
-                         idNameMap, downstreamDevices);
+        unpackComponents(objPath, pldmFwDeviceIntf, emComponents, idNameMap,
+                         downstreamDevices);
         if (!expectedComponentIds(emComponents).empty())
         {
             targets.insert(*targetName);
@@ -539,11 +536,11 @@ std::set<std::string> fetchConfiguredFirmwareTargets()
 
 #ifdef OEM_NVIDIA
     const std::string suffix(pldm::em_device::pldmSuffix);
-    for (const auto& [objPath, service] :
+    for (const auto& objPath :
          pldm::em_device::objectsWith(pldm::em_device::pldmDeviceIntf))
     {
-        auto props = pldm::em_device::getAll(service, objPath,
-                                             pldm::em_device::pldmDeviceIntf);
+        auto props =
+            pldm::em_device::getAll(objPath, pldm::em_device::pldmDeviceIntf);
         if (!props)
         {
             continue;
@@ -583,7 +580,7 @@ std::map<pldm::eid, std::set<std::string>> fetchStaticEidTargetNames()
         pldm::utils::GetSubTreeResponse subtree;
         try
         {
-            subtree = pldm::utils::DBusHandler().getSubtree(
+            subtree = pldm::utils::DBusHandler().getEmSubtree(
                 "/xyz/openbmc_project/inventory", 0, {intf});
         }
         catch (const std::exception& e)
@@ -600,13 +597,12 @@ std::map<pldm::eid, std::set<std::string>> fetchStaticEidTargetNames()
             {
                 continue;
             }
-            const std::string service = serviceMap.begin()->first;
 
             pldm::utils::PropertyMap props;
             try
             {
-                props = pldm::utils::DBusHandler().getDbusPropertiesVariant(
-                    service.c_str(), objPath.c_str(), intf);
+                props = pldm::utils::DBusHandler().getEmProperties(
+                    objPath.c_str(), intf);
             }
             catch (const std::exception& e)
             {
@@ -730,20 +726,25 @@ std::optional<std::string> downstreamManufacturer(
     return std::nullopt;
 }
 
-ExcludedInventoryPaths fetchExcludedInventory()
+std::optional<ExcludedInventoryPaths> fetchExcludedInventory()
 {
     ExcludedInventoryPaths excluded;
 
+    pldm::utils::DBusHandler bus;
     pldm::utils::GetSubTreeResponse subtree;
     try
     {
-        subtree = pldm::utils::DBusHandler().getSubtree(
-            "/xyz/openbmc_project/inventory", 0, {pldmExclusionIntf});
+        subtree = bus.getEmSubtree("/xyz/openbmc_project/inventory", 0,
+                                   {pldmExclusionIntf});
     }
     catch (const std::exception&)
     {
         // No PLDMExclusion config published; nothing excluded.
         return excluded;
+    }
+    if (subtree.empty() && !bus.emReachable())
+    {
+        return std::nullopt;
     }
 
     for (const auto& [objPath, serviceMap] : subtree)
@@ -752,13 +753,12 @@ ExcludedInventoryPaths fetchExcludedInventory()
         {
             continue;
         }
-        const std::string service = serviceMap.begin()->first;
 
         pldm::utils::PropertyMap props;
         try
         {
-            props = pldm::utils::DBusHandler().getDbusPropertiesVariant(
-                service.c_str(), objPath.c_str(), pldmExclusionIntf);
+            props = pldm::utils::DBusHandler().getEmProperties(
+                objPath.c_str(), pldmExclusionIntf);
         }
         catch (const sdbusplus::exception_t& e)
         {
@@ -822,8 +822,10 @@ std::optional<dbus::ObjectPath> fetchConfiguredByPath(pldm::eid mctpEid,
     pldm::utils::PropertyValue value;
     try
     {
+        // mctpreactor publishes it: no ObjectMapper lookup of the owner
         value = pldm::utils::DBusHandler().getDbusPropertyVariant(
-            endpointPath.c_str(), associationsProp, associationDefinitionsIntf);
+            pldm::utils::em_direct::mctpReactorService, endpointPath.c_str(),
+            associationsProp, associationDefinitionsIntf);
     }
     catch (const std::exception&)
     {
@@ -846,21 +848,28 @@ std::optional<dbus::ObjectPath> fetchConfiguredByPath(pldm::eid mctpEid,
     return std::nullopt;
 }
 
-bool isExcludedInventory(const ExcludedInventoryPaths& excludedPaths,
-                         pldm::eid mctpEid, NetworkId networkId)
+bool isExcludedPath(const ExcludedInventoryPaths& excludedPaths,
+                    const dbus::ObjectPath& path)
 {
-    auto path = fetchConfiguredByPath(mctpEid, networkId);
-    if (!path.has_value())
-    {
-        return false;
-    }
-    if (excludedPaths.contains(*path))
+    if (excludedPaths.contains(path))
     {
         return true;
     }
     // entity-manager policy lists devices by name; match the last segment.
-    const auto name = std::filesystem::path(*path).filename().string();
+    const auto name = std::filesystem::path(path).filename().string();
     return !name.empty() && excludedPaths.contains(dbus::ObjectPath(name));
+}
+
+bool isExcludedInventory(const ExcludedInventoryPaths& excludedPaths,
+                         pldm::eid mctpEid, NetworkId networkId)
+{
+    // nothing is excluded: no need to ask who configures the endpoint
+    if (excludedPaths.empty())
+    {
+        return false;
+    }
+    auto path = fetchConfiguredByPath(mctpEid, networkId);
+    return path.has_value() && isExcludedPath(excludedPaths, *path);
 }
 
 } // namespace pldm::fw_update::em_config

@@ -98,8 +98,8 @@ class TerminusManager
      *  Each named endpoint (name and EID) is read once: EM is read only for
      *  the endpoints of @p configurations not read before, and not at all
      *  when there are none, also when an endpoint never gets a terminus.
-     *  A failed D-Bus query reads as no devices, so it counts as a read
-     *  too. An NvDevice that arrives later is read by
+     *  While entity-manager cannot be read nothing counts as read. An
+     *  NvDevice that arrives later is read by
      *  reloadTerminusConfig().
      *
      *  @param[in] configurations - EM config path to MctpInfo, with the

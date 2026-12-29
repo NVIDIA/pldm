@@ -2,6 +2,7 @@
 
 #include "mctp_endpoint_discovery.hpp"
 
+#include "common/em_direct.hpp"
 #include "common/types.hpp"
 #include "common/utils.hpp"
 #include "mctp_endpoint_discovery_typed_accessors.hpp"
@@ -10,6 +11,7 @@
 
 #include <nlohmann/json.hpp>
 #include <phosphor-logging/lg2.hpp>
+#include <sdeventplus/event.hpp>
 
 #include <algorithm>
 #include <chrono>
@@ -17,7 +19,6 @@
 #include <map>
 #include <optional>
 #include <string>
-#include <thread>
 #include <utility>
 #include <vector>
 
@@ -38,8 +39,7 @@ MctpDiscovery::MctpDiscovery(
     sdbusplus::bus_t& bus,
     std::initializer_list<MctpDiscoveryHandlerIntf*> list,
     const std::filesystem::path& staticEidTablePath,
-    pldm::utils::DBusHandlerInterface& dbusHandler,
-    const std::vector<std::chrono::milliseconds>& retryBackoffOverride) :
+    pldm::utils::DBusHandlerInterface& dbusHandler) :
     bus(bus), mctpService(pldm::MCTPService),
     mctpEndpointRemovedSignal(
         bus, interfacesRemovedAtPath(MCTPNetworksPath) + sender(mctpService),
@@ -54,15 +54,8 @@ MctpDiscovery::MctpDiscovery(
     handlers(list), staticEidTablePath(staticEidTablePath),
     dbusHandler(dbusHandler)
 {
-    // Apply caller-supplied retry override (test-only mechanism) before
-    // getMctpInfos consults retryBackoff for its bounded-retry loop.
-    if (!retryBackoffOverride.empty())
-    {
-        retryBackoff = retryBackoffOverride;
-    }
-
     std::map<MctpInfo, Availability> currentMctpInfoMap;
-    const bool mapperOk = getMctpInfos(currentMctpInfoMap);
+    getMctpInfos(currentMctpInfoMap);
     for (const auto& mapIt : currentMctpInfoMap)
     {
         if (mapIt.second)
@@ -75,75 +68,34 @@ MctpDiscovery::MctpDiscovery(
     }
     loadStaticEndpoints(existingMctpInfos);
 
-    // Only invoke handleMctpEndpoints if mapper enumeration succeeded --
-    // including the mapper-healthy-but-no-endpoints case (mapperOk=true,
-    // empty list is the truth) -- so we never publish an empty/partial
-    // inventory ahead of a real GetManagedObjects round. When mapperOk=false
-    // the daemon stays in a "waiting for endpoints" state; subsequent
-    // endpoints arriving via the InterfacesAdded signal will then publish
-    // via discoverEndpoints.
-    if (mapperOk)
-    {
-        handleMctpEndpoints(existingMctpInfos);
-    }
-    else
-    {
-        warning("MctpDiscovery: mapper unhealthy at boot after bounded retry; "
-                "deferring inventory publication until first successful "
-                "InterfacesAdded signal");
-    }
+    handleMctpEndpoints(existingMctpInfos);
 }
 
-bool MctpDiscovery::getMctpInfos(std::map<MctpInfo, Availability>& mctpInfoMap)
+void MctpDiscovery::getMctpInfos(std::map<MctpInfo, Availability>& mctpInfoMap)
 {
     // Enumerate the endpoints mctpreactor has configured (those exposing its
-    // configured_by association); endpoint properties are read from mctpd.
-    //
-    // Retries on mapper failure with bounded exponential backoff, taken
-    // from the retryBackoff member so the TestMctpDiscovery fixture can
-    // shrink it for unit-test runtime.
-    pldm::utils::GetSubTreeResponse mapperResponse;
-    auto attempt = [&]() -> bool {
-        try
-        {
-            mapperResponse = dbusHandler.getSubtree(
-                MCTPPath, 0,
-                std::vector<std::string>({MCTPReactorConfiguredInterface}));
-            return true;
-        }
-        catch (const sdbusplus::exception_t& e)
-        {
-            error("getMctpInfos: getSubtree threw at path '{PATH}' interface "
-                  "'{INTERFACE}', error - {ERROR}",
-                  "PATH", std::string(MCTPPath), "INTERFACE",
-                  std::string(MCTPReactorConfiguredInterface), "ERROR", e);
-            return false;
-        }
-    };
-
-    bool ok = attempt();
-    for (size_t i = 0; !ok && i < retryBackoff.size(); ++i)
+    // configured_by association) from mctpreactor itself, not the
+    // ObjectMapper; endpoint properties are read from mctpd.
+    pldm::utils::GetSubTreeResponse reactorEndpoints;
+    try
     {
-        info("getMctpInfos: mapper retry {ATTEMPT} in {DELAY_MS}ms", "ATTEMPT",
-             static_cast<unsigned>(i + 1), "DELAY_MS",
-             static_cast<unsigned long long>(retryBackoff[i].count()));
-        std::this_thread::sleep_for(retryBackoff[i]);
-        ok = attempt();
+        reactorEndpoints = dbusHandler.getDirectSubtree(
+            MCTPReactorService, MCTPPath, {MCTPReactorConfiguredInterface});
     }
-    if (!ok)
+    catch (const std::exception& e)
     {
-        error("getMctpInfos: mapper unhealthy after {N} retries; deferring "
-              "inventory publication",
-              "N", static_cast<unsigned>(retryBackoff.size()));
-        return false;
+        warning(
+            "getMctpInfos: listing the configured endpoints failed, error - {ERROR}; trying again at the next entity-manager change",
+            "ERROR", e);
+        retryOnEmChange("enumerate", [this]() { rediscoverConfigured(); });
     }
 
-    for (const auto& mapperEntry : mapperResponse)
+    for (const auto& reactorEntry : reactorEndpoints)
     {
         // The subtree is filtered on mctpreactor's configured_by interface, so
         // every path here is an endpoint mctpreactor has configured. Every
         // endpoint property is still read from the mctpd object at this path.
-        const std::string& path = mapperEntry.first;
+        const std::string& path = reactorEntry.first;
         const std::string& service = mctpService;
 
         const MctpEndpointProps& epProps = getMctpEndpointProps(service, path);
@@ -166,15 +118,18 @@ bool MctpDiscovery::getMctpInfos(std::map<MctpInfo, Availability>& mctpInfoMap)
                                  std::get<NetworkId>(epProps), std::nullopt,
                                  mctpBinding, mctpLocalEid);
         // Every path in this enumeration carries the configured_by
-        // association (the subtree query above is filtered on it), so a
-        // failed lookup after retries means the mapper is unhealthy — skip
-        // the endpoint rather than create unnamed inventory; it is picked up
-        // on the next daemon start.
-        if (!searchConfigurationWithRetry(mctpInfo))
+        // association (the subtree query above is filtered on it), and it is
+        // read from its publisher, mctpreactor, so a failed lookup is a
+        // real failure: skip the endpoint rather than create unnamed
+        // inventory; it is tried again at the next entity-manager change.
+        if (!searchConfigurationFor(mctpInfo))
         {
             warning(
-                "getMctpInfos: configuration unresolved for EID {EID} after retries; skipping endpoint",
+                "getMctpInfos: configuration unresolved for EID {EID}; skipping endpoint for now",
                 "EID", static_cast<unsigned>(std::get<eid>(epProps)));
+            retryOnEmChange(path, [this, path]() {
+                discoverConfiguredEndpoint(path);
+            });
             continue;
         }
         mctpInfoMap[std::move(mctpInfo)] = availability;
@@ -195,7 +150,6 @@ bool MctpDiscovery::getMctpInfos(std::map<MctpInfo, Availability>& mctpInfoMap)
     // configured_by is primary; bind any remaining StaticEID-declared devices
     // (statically-assigned, bridge-routed endpoints with no configured_by).
     bindStaticEidConfigurations(mctpInfoMap);
-    return true;
 }
 
 void MctpDiscovery::bindStaticEidConfigurations(
@@ -206,15 +160,33 @@ void MctpDiscovery::bindStaticEidConfigurations(
 
     // 1. Collect StaticEID -> (MCTPTargetName, config object path) from EM.
     std::map<eid, std::pair<std::string, std::string>> staticEidToName;
-    pldm::utils::GetSubTreeResponse fwSubtree;
-    try
+    // Empty while no PLDMFirmwareDevice config is published (or entity-manager
+    // is not up yet): nothing to bind.
+    const auto fwSubtree = dbusHandler.getEmSubtree(
+        "/xyz/openbmc_project/inventory", 0, {pldmFwDeviceIntf});
+    if (fwSubtree.empty() && !dbusHandler.emReachable())
     {
-        fwSubtree = dbusHandler.getSubtree("/xyz/openbmc_project/inventory", 0,
-                                           {pldmFwDeviceIntf});
-    }
-    catch (const std::exception& e)
-    {
-        // No PLDMFirmwareDevice configs published; nothing to bind.
+        warning(
+            "bindStaticEidConfigurations: entity-manager cannot be read; trying again at its next change");
+        retryOnEmChange("bind", [this]() {
+            std::map<MctpInfo, Availability> known;
+            for (const auto& info : existingMctpInfos)
+            {
+                known.emplace(info, true);
+            }
+            bindStaticEidConfigurations(known);
+            MctpInfos added;
+            for (const auto& [info, available] : known)
+            {
+                if (available &&
+                    !std::ranges::contains(existingMctpInfos, info))
+                {
+                    added.push_back(info);
+                }
+            }
+            addToExistingMctpInfos(added);
+            handleMctpEndpoints(added);
+        });
         return;
     }
     for (const auto& [objPath, serviceMap] : fwSubtree)
@@ -223,12 +195,11 @@ void MctpDiscovery::bindStaticEidConfigurations(
         {
             continue;
         }
-        const std::string service = serviceMap.begin()->first;
         pldm::utils::PropertyMap props;
         try
         {
-            props = dbusHandler.getDbusPropertiesVariant(
-                service.c_str(), objPath.c_str(), pldmFwDeviceIntf);
+            props =
+                dbusHandler.getEmProperties(objPath.c_str(), pldmFwDeviceIntf);
         }
         catch (const std::exception& e)
         {
@@ -266,7 +237,7 @@ void MctpDiscovery::bindStaticEidConfigurations(
     // 2. Enumerate live mctpd endpoints; bind any whose EID matches a StaticEID
     //    and is not already resolved via configured_by. Queried fresh every
     //    call rather than reusing any earlier capture: on the startup path
-    //    this runs after the per-endpoint searchConfigurationWithRetry loop
+    //    this runs after the per-endpoint configuration lookups
     //    in getMctpInfos(), which can sleep across a retry backoff, so an
     //    endpoint mctpd publishes in that window must still be seen here.
     pldm::utils::GetSubTreeResponse epSubtree;
@@ -357,8 +328,10 @@ MctpEndpointProps MctpDiscovery::getMctpEndpointProps(
         auto types = std::get<std::vector<uint8_t>>(
             properties.at("SupportedMessageTypes"));
         auto mediumType = std::get<MctpMedium>(properties.at("MediumType"));
+        // from mctpd itself: no ObjectMapper lookup of the owner
         auto binding = std::get<MctpBinding>(dbusHandler.getDbusPropertyVariant(
-            path.c_str(), "BindingType", MCTPBindingInterface));
+            service.c_str(), path.c_str(), "BindingType",
+            MCTPBindingInterface));
 
         LocalEid localEid = std::nullopt;
         if (properties.contains("LocalEID"))
@@ -429,7 +402,8 @@ Availability MctpDiscovery::getEndpointConnectivityProp(const std::string& path)
     {
         pldm::utils::PropertyValue propertyValue =
             dbusHandler.getDbusPropertyVariant(
-                path.c_str(), MCTPConnectivityProp, MCTPInterfaceCC);
+                mctpService.c_str(), path.c_str(), MCTPConnectivityProp,
+                MCTPInterfaceCC);
         // Typed accessor: returns nullopt instead of throwing if the
         // variant holds a non-string alternative. Same observable
         // behaviour as the old throw-and-catch path (return false).
@@ -764,10 +738,83 @@ void MctpDiscovery::onMctpReactorConfigured(sdbusplus::message_t& msg)
         return;
     }
 
+    discoverConfiguredEndpoint(path);
+}
+
+void MctpDiscovery::retryOnEmChange(const std::string& key,
+                                    std::function<void()> retry)
+{
+    const auto generation = ++retryGeneration;
+    if (!pendingRetries.try_emplace(key, generation).second)
+    {
+        return;
+    }
+    // Both triggers share one run; whichever comes first does the work. A
+    // trigger left over from an earlier registration of the key finds
+    // another generation pending, or none, and does nothing.
+    auto run = std::make_shared<std::function<void()>>(
+        [this, key, generation, retry = std::move(retry)]() {
+            const auto pending = pendingRetries.find(key);
+            if (pending == pendingRetries.end() ||
+                pending->second != generation)
+            {
+                return;
+            }
+            pendingRetries.erase(pending);
+            // Dropped when this run ends, which may be inside its own timer
+            auto expired = retryTimers.extract(key);
+            retry();
+            if (!pendingRetries.contains(key))
+            {
+                retryAttempts.erase(key);
+            }
+        });
+    pldm::utils::em_direct::retryOnChange([run]() { (*run)(); });
+
+    // Only runs of the timer use up the delays: a burst of entity-manager
+    // changes must not spend them all, with nothing left to retry a failure
+    // that has nothing to do with entity-manager.
+    const auto attempts = retryAttempts[key];
+    if (attempts < maxTimedRetries)
+    {
+        const auto delay = std::chrono::seconds(
+            std::min(1u << attempts, maxRetryDelaySeconds));
+        retryTimers[key] = std::make_unique<RetryTimer>(
+            sdeventplus::Event::get_default(),
+            [this, key, run](RetryTimer&) {
+                ++retryAttempts[key];
+                (*run)();
+            },
+            delay);
+    }
+}
+
+void MctpDiscovery::rediscoverConfigured()
+{
     try
     {
-        const std::string service =
-            dbusHandler.getService(path.c_str(), MCTPInterface);
+        for (const auto& entry :
+             dbusHandler.getDirectSubtree(MCTPReactorService, MCTPPath,
+                                          {MCTPReactorConfiguredInterface}))
+        {
+            discoverConfiguredEndpoint(entry.first);
+        }
+    }
+    catch (const std::exception& e)
+    {
+        warning(
+            "Listing the configured endpoints failed again, error - {ERROR}",
+            "ERROR", e);
+        retryOnEmChange("enumerate", [this]() { rediscoverConfigured(); });
+    }
+}
+
+void MctpDiscovery::discoverConfiguredEndpoint(const std::string& path)
+{
+    try
+    {
+        // mctpd owns every endpoint: no ObjectMapper lookup of the owner
+        const std::string& service = mctpService;
         const MctpEndpointProps& epProps = getMctpEndpointProps(service, path);
 
         auto types = std::get<MCTPMsgTypes>(epProps);
@@ -779,7 +826,11 @@ void MctpDiscovery::onMctpReactorConfigured(sdbusplus::message_t& msg)
         const UUID& uuid = getEndpointUUIDProp(service, path);
         if (isEmptyUUID(uuid))
         {
-            error("Empty UUID for endpoint {PATH}, skipping", "PATH", path);
+            error("Empty UUID for endpoint {PATH}, trying again later", "PATH",
+                  path);
+            retryOnEmChange(path, [this, path]() {
+                discoverConfiguredEndpoint(path);
+            });
             return;
         }
         const auto& mctpBinding = std::get<4>(epProps);
@@ -806,8 +857,13 @@ void MctpDiscovery::onMctpReactorConfigured(sdbusplus::message_t& msg)
             return;
         }
 
-        if (!searchConfigurationWithRetry(mctpInfo))
+        if (!searchConfigurationFor(mctpInfo))
         {
+            // entity-manager or mctpreactor did not answer, or the
+            // configuration is not there yet: look again at its next change
+            retryOnEmChange(path, [this, path]() {
+                discoverConfiguredEndpoint(path);
+            });
             return;
         }
 
@@ -830,6 +886,8 @@ void MctpDiscovery::onMctpReactorConfigured(sdbusplus::message_t& msg)
         error(
             "onMctpReactorConfigured error for path '{PATH}', error - {ERROR}",
             "PATH", path, "ERROR", e.what());
+        retryOnEmChange(path,
+                        [this, path]() { discoverConfiguredEndpoint(path); });
     }
 }
 
@@ -946,32 +1004,7 @@ std::string MctpDiscovery::constructMctpReactorObjectPath(
     const auto networkId = std::get<NetworkId>(mctpInfo);
     const auto eid = std::get<pldm::eid>(mctpInfo);
     return std::string{MCTPPath} + "/networks/" + std::to_string(networkId) +
-           "/endpoints/" + std::to_string(eid) + "/configured_by";
-}
-
-bool MctpDiscovery::searchConfigurationWithRetry(MctpInfo& mctpInfo)
-{
-    // pldmd and ObjectMapper consume the same identity-publication signal, so
-    // the association can be queried here before the mapper has ingested it;
-    // under boot-time load the lookup can also time out outright. Bounded
-    // backoff covers both.
-    if (searchConfigurationFor(mctpInfo))
-    {
-        return true;
-    }
-    for (const auto& delay : retryBackoff)
-    {
-        std::this_thread::sleep_for(delay);
-        if (searchConfigurationFor(mctpInfo))
-        {
-            return true;
-        }
-    }
-    warning(
-        "searchConfigurationWithRetry: configuration unresolved for EID {EID} after {N} retries",
-        "EID", static_cast<unsigned>(std::get<eid>(mctpInfo)), "N",
-        retryBackoff.size());
-    return false;
+           "/endpoints/" + std::to_string(eid);
 }
 
 bool MctpDiscovery::searchConfigurationFor(MctpInfo& mctpInfo)
@@ -980,14 +1013,11 @@ bool MctpDiscovery::searchConfigurationFor(MctpInfo& mctpInfo)
     try
     {
         std::string associatedObjPath;
-        std::string associatedService;
         std::string associatedInterface;
-        sdbusplus::object_path inventorySubtreePath(inventorySubtreePathStr);
-
         //"/{board or chassis type}/{board or chassis}/{device}"
         auto constexpr subTreeDepth = 3;
-        auto response = dbusHandler.getAssociatedSubTree(
-            mctpReactorObjectPath, inventorySubtreePath, subTreeDepth,
+        auto response = dbusHandler.getEmConfiguredBy(
+            mctpReactorObjectPath, inventorySubtreePathStr, subTreeDepth,
             interfaceFilter);
         if (response.empty())
         {
@@ -1007,7 +1037,6 @@ bool MctpDiscovery::searchConfigurationFor(MctpInfo& mctpInfo)
         }
         // Assume the first entry is the one we want
         auto entry = associatedServiceProp.begin();
-        associatedService = entry->first;
         auto dBusIntfList = entry->second;
         auto associatedInterfaceItr = std::find_if(
             dBusIntfList.begin(), dBusIntfList.end(), [](const auto& intf) {
@@ -1021,9 +1050,8 @@ bool MctpDiscovery::searchConfigurationFor(MctpInfo& mctpInfo)
             return false;
         }
         associatedInterface = *associatedInterfaceItr;
-        auto mctpTargetProperties = dbusHandler.getDbusPropertiesVariant(
-            associatedService.c_str(), associatedObjPath.c_str(),
-            associatedInterface.c_str());
+        auto mctpTargetProperties = dbusHandler.getEmProperties(
+            associatedObjPath.c_str(), associatedInterface.c_str());
         auto name = getNameFromProperties(mctpTargetProperties);
         if (name.empty())
         {
@@ -1102,12 +1130,12 @@ void MctpDiscovery::refreshEndpoints(sdbusplus::message::message& msg)
             {
                 const auto uuid =
                     std::get<std::string>(dbusHandler.getDbusPropertyVariant(
-                        objPath.c_str(), "UUID",
+                        service.c_str(), objPath.c_str(), "UUID",
                         "xyz.openbmc_project.Common.UUID"));
 
                 const auto eid =
                     std::get<uint8_t>(dbusHandler.getDbusPropertyVariant(
-                        objPath.c_str(), "EID",
+                        service.c_str(), objPath.c_str(), "EID",
                         "xyz.openbmc_project.MCTP.Endpoint"));
 
                 if (connectivity == "Available")

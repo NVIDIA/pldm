@@ -169,13 +169,14 @@ constexpr auto excludedInventoryProp = "ExcludedInventory";
 /** @brief Read the inventory paths currently excluded from PLDM T5 firmware
  *         update, unioned across every publishing entity-manager object.
  *
- *  Stateless: each call re-queries ObjectMapper rather than caching. The
+ *  Stateless: each call reads entity-manager rather than caching. The
  *  caller (see Manager::handleMctpEndpoints()) caches the result instead.
  *
- *  @return the effective excluded-inventory set; empty when nothing is
- *          excluded
+ *  @return the effective excluded-inventory set (empty when nothing is
+ *          excluded), or nothing while entity-manager cannot be read: that
+ *          answer must not be cached
  */
-ExcludedInventoryPaths fetchExcludedInventory();
+std::optional<ExcludedInventoryPaths> fetchExcludedInventory();
 
 /** @brief D-Bus interface publishing the configured_by/configures
  *         associations that identify a device to firmware update.
@@ -196,8 +197,14 @@ constexpr auto associationDefinitionsIntf =
 std::optional<dbus::ObjectPath> fetchConfiguredByPath(pldm::eid mctpEid,
                                                       NetworkId networkId);
 
+/** @brief Whether an inventory path, or its last segment as a bare device
+ *         name, is in the excluded-inventory set. */
+bool isExcludedPath(const ExcludedInventoryPaths& excludedPaths,
+                    const dbus::ObjectPath& path);
+
 /** @brief Whether an MCTP endpoint's own configured_by target is in the
- *         given excluded-inventory set.
+ *         given excluded-inventory set. Reads the association from
+ *         mctpreactor, unless nothing is excluded at all.
  *
  *  An entry matches the target's full path or, when it is a bare device
  *  name, the last segment of the path.

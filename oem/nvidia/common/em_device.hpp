@@ -118,15 +118,14 @@ struct PldmDevice
 std::string stringProp(const pldm::utils::PropertyMap& props,
                        const std::string& key);
 
-/** @brief The properties of @p intf at @p path, or std::nullopt when they
- *         cannot be read. */
+/** @brief The properties of @p intf at @p path, read from entity-manager, or
+ *         std::nullopt when they cannot be read. */
 std::optional<pldm::utils::PropertyMap> getAll(
-    const std::string& service, const std::string& path,
-    const std::string& intf,
+    const std::string& path, const std::string& intf,
     const pldm::utils::DBusHandlerInterface& bus = pldm::utils::DBusHandler());
 
-/** @brief All objects implementing @p intf: path -> service. */
-std::map<std::string, std::string> objectsWith(
+/** @brief The paths of all entity-manager objects implementing @p intf. */
+std::set<std::string> objectsWith(
     const std::string& intf,
     const pldm::utils::DBusHandlerInterface& bus = pldm::utils::DBusHandler());
 
@@ -182,16 +181,14 @@ std::string topChassisPath(
 /** @brief The id -> name map EM publishes for a nested object, as the
  *         child interface "<intf>.<key>" with one property per id. */
 std::map<uint16_t, std::string> idNameMap(
-    const std::string& service, const std::string& path,
-    const std::string& intf,
+    const std::string& path, const std::string& intf,
     const pldm::utils::DBusHandlerInterface& bus = pldm::utils::DBusHandler());
 
 /** @brief The name -> id map EM publishes for a nested object, as the
  *         child interface "<intf>.<key>" with one property per name;
  *         returned keyed by id. */
 std::map<uint16_t, std::string> nameIdMap(
-    const std::string& service, const std::string& path,
-    const std::string& intf,
+    const std::string& path, const std::string& intf,
     const pldm::utils::DBusHandlerInterface& bus = pldm::utils::DBusHandler());
 
 /** @brief The PLDMDevice record of a device, if it has one.

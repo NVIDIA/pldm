@@ -110,6 +110,21 @@ class UpdateManagerTestDBusHandler : public DBusHandler
         return it->second;
     }
 
+    /** @brief entity-manager queries are answered from the same canned
+     *         tables as the mapper ones. */
+    GetSubTreeResponse getEmSubtree(
+        const std::string& path, int depth,
+        const std::vector<std::string>& intfs) const override
+    {
+        return getSubtree(path, depth, intfs);
+    }
+
+    PropertyMap getEmProperties(const char* objPath,
+                                const char* dbusInterface) const override
+    {
+        return getDbusPropertiesVariant("", objPath, dbusInterface);
+    }
+
   private:
     static std::map<std::string, GetSubTreeResponse>& subtreeByIntf()
     {

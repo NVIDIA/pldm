@@ -205,6 +205,37 @@ class InventoryTestDBusHandler : public DBusHandler
     {
         return fakeInventory().getSubTree(path, ifaceList);
     }
+
+    GetSubTreeResponse getEmSubtree(
+        const std::string& path, int /*depth*/,
+        const std::vector<std::string>& ifaceList) const override
+    {
+        // entity-manager's objects only, as getEmProperties reads them
+        GetSubTreeResponse emOnly;
+        for (auto& [objPath, services] :
+             fakeInventory().getSubTree(path, ifaceList))
+        {
+            std::erase_if(services, [](const auto& service) {
+                return service.first != entityManagerService;
+            });
+            if (!services.empty())
+            {
+                emOnly.emplace_back(objPath, std::move(services));
+            }
+        }
+        return emOnly;
+    }
+
+    PropertyMap getEmProperties(const char* objPath,
+                                const char* interface) const override
+    {
+        return fakeInventory().getAll(entityManagerService, objPath, interface);
+    }
+
+    bool emReachable() const override
+    {
+        return true;
+    }
 };
 
 } // namespace pldm::utils
@@ -269,6 +300,22 @@ class TerminusInventoryTest : public testing::Test
     std::map<pldm::tid_t, std::shared_ptr<Terminus>> termini;
     TerminusManager terminusManager;
 };
+
+TEST_F(TerminusInventoryTest, emSubtreeOfTheTestHandlerSkipsOtherOwners)
+{
+    constexpr auto intf = "xyz.openbmc_project.Configuration.NvDevice";
+    const std::string root = "/xyz/openbmc_project/inventory";
+    pldm::utils::fakeInventory().clear();
+    pldm::utils::fakeInventory().addInterface(root + "/system/Other", intf, {},
+                                              "xyz.openbmc_project.Other");
+    pldm::utils::InventoryTestDBusHandler handler;
+    EXPECT_TRUE(handler.getEmSubtree(root, 0, {intf}).empty());
+
+    pldm::utils::fakeInventory().addInterface(root + "/system/Dev", intf, {});
+    const auto found = handler.getEmSubtree(root, 0, {intf});
+    ASSERT_EQ(found.size(), 1u);
+    EXPECT_EQ(found.front().first, root + "/system/Dev");
+}
 
 TEST_F(TerminusInventoryTest, getSensorAuxNameFromEMTakesTheConfigsOfTheEid)
 {

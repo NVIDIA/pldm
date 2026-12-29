@@ -1,3 +1,4 @@
+#include "common/em_direct.hpp"
 #include "common/flight_recorder.hpp"
 #include "common/instance_id.hpp"
 #include "common/mctp_error_handling.hpp"
@@ -295,6 +296,10 @@ int main(int argc, char** argv)
 
     auto event = Event::get_default();
     auto& bus = pldm::utils::DBusHandler::getBus();
+
+    // Configuration is read straight from entity-manager's snapshot; start
+    // watching for its changes before the first read so none is missed.
+    pldm::utils::em_direct::watchChanges(bus);
 
     std::array<sdbusplus::server::manager_t, 6> dbusObjectManagers{
         sdbusplus::server::manager_t(bus, "/xyz/openbmc_project/software"),

@@ -112,6 +112,21 @@ class ManagerTestDBusHandler : public DBusHandler
         return it->second;
     }
 
+    /** @brief entity-manager queries are answered from the same canned
+     *         tables as the mapper ones. */
+    GetSubTreeResponse getEmSubtree(
+        const std::string& path, int depth,
+        const std::vector<std::string>& intfs) const override
+    {
+        return getSubtree(path, depth, intfs);
+    }
+
+    PropertyMap getEmProperties(const char* objPath,
+                                const char* dbusInterface) const override
+    {
+        return getDbusPropertiesVariant("", objPath, dbusInterface);
+    }
+
   private:
     static sdbusplus::bus_t*& testBus()
     {
@@ -629,6 +644,36 @@ TEST_F(ManagerInternalTest, isEidExcludedFromFwUpdateUnseenEidIsNeverExcluded)
     // capability refresh can check an EID before the first
     // handleMctpEndpoints(), ahead of entity-manager publishing it.
     EXPECT_FALSE(manager.excludedInventoryCache.has_value());
+}
+
+TEST_F(ManagerInternalTest, isEidExcludedFromFwUpdateTakesThePathFromTheConfigs)
+{
+    const std::filesystem::path configPath{
+        "./fw_update_jsons/fw_update_config_single_entry.json"};
+    Manager manager(nullptr, event, reqHandler, instanceIdDb, configPath, true);
+
+    MctpInfo info{56,
+                  "uuid-56",
+                  "xyz.openbmc_project.MCTP.Endpoint.MediaTypes.PCIe",
+                  1,
+                  std::nullopt,
+                  "xyz.openbmc_project.MCTP.Binding.BindingTypes.PCIe",
+                  std::nullopt};
+    manager.configurations.emplace("/inv/chassis/dev56", info);
+    manager.eidNetworkIdCache[56] = 1;
+    // no D-Bus read can answer in this test: only the key of the entry in
+    // the configurations says which device configures the endpoint
+    manager.excludedInventoryCache = ExcludedInventoryPaths{"dev56"};
+    EXPECT_TRUE(manager.isEidExcludedFromFwUpdate(56));
+
+    // another network is another endpoint
+    manager.eidNetworkIdCache[56] = 2;
+    EXPECT_FALSE(manager.isEidExcludedFromFwUpdate(56));
+
+    // nothing excluded: nothing to look up
+    manager.eidNetworkIdCache[56] = 1;
+    manager.excludedInventoryCache = ExcludedInventoryPaths{};
+    EXPECT_FALSE(manager.isEidExcludedFromFwUpdate(56));
 }
 
 TEST_F(ManagerInternalTest,

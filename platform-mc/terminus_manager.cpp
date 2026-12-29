@@ -374,6 +374,12 @@ void TerminusManager::loadTerminusConfigFromEm(
         storeTerminusConfig(eid, entry.config, entry.source,
                             eidToEndpoints[eid]);
     }
+    if (resolved.empty() && !dbusHandler.emReachable())
+    {
+        // entity-manager could not be read: not a read, so the next batch
+        // (or an NvDevice arriving when it is back) reads again
+        return;
+    }
     emConfigEndpointsRead.merge(reading);
 }
 

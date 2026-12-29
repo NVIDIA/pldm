@@ -329,13 +329,59 @@ class DBusHandlerInterface
         const char* objPath, const char* dbusProp,
         const char* dbusInterface) const = 0;
 
+    /** @brief Get one property from a service the caller already knows, so
+     *         the ObjectMapper is not asked for its owner. Without an
+     *         override it reads through the lookup above. */
+    virtual PropertyValue getDbusPropertyVariant(
+        const char* /*serviceName*/, const char* objPath, const char* dbusProp,
+        const char* dbusInterface) const
+    {
+        return getDbusPropertyVariant(objPath, dbusProp, dbusInterface);
+    }
+
     virtual PropertyMap getDbusPropertiesVariant(
         const char* serviceName, const char* objPath,
         const char* dbusInterface) const = 0;
 
-    virtual GetAssociatedSubTreeResponse getAssociatedSubTree(
-        const sdbusplus::object_path& objectPath,
-        const sdbusplus::object_path& subtree, int depth,
+    /** @brief The objects below @p path carrying one of @p ifaceList, from
+     *         the ObjectManager of @p service itself, not the ObjectMapper:
+     *         for a service whose objects are known, such as mctpreactor.
+     *  @throw sdbusplus::exception_t when the service did not answer, or is
+     *         not running. */
+    virtual GetSubTreeResponse getDirectSubtree(
+        const char* service, const std::string& path,
+        const std::vector<std::string>& ifaceList) const = 0;
+
+    /** @brief The entity-manager configuration objects below @p path
+     *         carrying one of @p ifaceList, read from entity-manager itself
+     *         (see common/em_direct.hpp), never from the ObjectMapper.
+     *         Empty while entity-manager cannot be reached. */
+    virtual GetSubTreeResponse getEmSubtree(
+        const std::string& path, int depth,
+        const std::vector<std::string>& ifaceList) const = 0;
+
+    /** @brief The properties of @p interface on an entity-manager object,
+     *         from entity-manager itself.
+     *  @throw sdbusplus::exception_t when entity-manager has no such object
+     *         or interface (or cannot be reached); callers use that to find
+     *         the end of an interface sequence. */
+    virtual PropertyMap getEmProperties(const char* objPath,
+                                        const char* interface) const = 0;
+
+    /** @brief Whether entity-manager could be read. When it could not, an
+     *         empty getEmSubtree() answer means "unknown": do not record
+     *         the read as done, and retry it with
+     *         em_direct::retryOnChange(). */
+    virtual bool emReachable() const
+    {
+        return true;
+    }
+
+    /** @brief The entity-manager configuration objects the MCTP endpoint
+     *         at @p endpointPath is configured_by. Empty when there are
+     *         none (yet) or entity-manager cannot be reached. */
+    virtual GetAssociatedSubTreeResponse getEmConfiguredBy(
+        const std::string& endpointPath, const std::string& subtree, int depth,
         const std::vector<std::string>& ifaceList) const = 0;
 };
 
@@ -438,6 +484,11 @@ class DBusHandler : public DBusHandlerInterface
         const char* objPath, const char* dbusProp,
         const char* dbusInterface) const override;
 
+    /** @brief see DBusHandlerInterface::getDbusPropertyVariant */
+    PropertyValue getDbusPropertyVariant(
+        const char* serviceName, const char* objPath, const char* dbusProp,
+        const char* dbusInterface) const override;
+
     /** @brief Get All properties(type: variant) from the requested dbus
      *
      *  @param[in] serviceName - The Dbus service name
@@ -476,17 +527,26 @@ class DBusHandler : public DBusHandlerInterface
         return std::get<Property>(VariantValue);
     }
 
-    /** @brief Get the associated subtree from the mapper
-     *
-     * @param[in] path - The D-Bus object path
-     *
-     * @param[in] interface - The D-Bus interface
-     *
-     * @return GetAssociatedSubtreeResponse - The associated subtree
-     */
-    GetAssociatedSubTreeResponse getAssociatedSubTree(
-        const sdbusplus::object_path& objectPath,
-        const sdbusplus::object_path& subtree, int depth,
+    /** @brief see DBusHandlerInterface::getDirectSubtree */
+    GetSubTreeResponse getDirectSubtree(
+        const char* service, const std::string& path,
+        const std::vector<std::string>& ifaceList) const override;
+
+    /** @brief entity-manager configuration objects, read from
+     *         entity-manager (see DBusHandlerInterface::getEmSubtree) */
+    GetSubTreeResponse getEmSubtree(
+        const std::string& path, int depth,
+        const std::vector<std::string>& ifaceList) const override;
+
+    bool emReachable() const override;
+
+    /** @brief see DBusHandlerInterface::getEmProperties */
+    PropertyMap getEmProperties(const char* objPath,
+                                const char* interface) const override;
+
+    /** @brief see DBusHandlerInterface::getEmConfiguredBy */
+    GetAssociatedSubTreeResponse getEmConfiguredBy(
+        const std::string& endpointPath, const std::string& subtree, int depth,
         const std::vector<std::string>& ifaceList) const override;
 
     /** @brief Set Dbus property

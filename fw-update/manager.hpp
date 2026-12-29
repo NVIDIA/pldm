@@ -270,6 +270,26 @@ class Manager : public pldm::MctpDiscoveryHandlerIntf
         if (!excludedInventoryCache)
         {
             excludedInventoryCache = em_config::fetchExcludedInventory();
+            if (!excludedInventoryCache)
+            {
+                // entity-manager is not readable: decide nothing yet
+                return false;
+            }
+        }
+        if (excludedInventoryCache->empty())
+        {
+            return false;
+        }
+        // The configured_by path is the key of the endpoint's entry in
+        // configurations: no read of it unless the endpoint is not there.
+        for (const auto& [emPath, mctpInfo] : configurations)
+        {
+            if (std::get<eid>(mctpInfo) == mctpEid &&
+                std::get<NetworkId>(mctpInfo) == it->second)
+            {
+                return em_config::isExcludedPath(*excludedInventoryCache,
+                                                 emPath);
+            }
         }
         return em_config::isExcludedInventory(*excludedInventoryCache, mctpEid,
                                               it->second);
@@ -826,7 +846,7 @@ class Manager : public pldm::MctpDiscoveryHandlerIntf
         pldm::utils::GetSubTreeResponse subtree;
         try
         {
-            subtree = pldm::utils::DBusHandler().getSubtree(
+            subtree = pldm::utils::DBusHandler().getEmSubtree(
                 "/xyz/openbmc_project/inventory", 0, {pldmDeviceInventoryIntf});
         }
         catch (const std::exception& e)
@@ -839,12 +859,7 @@ class Manager : public pldm::MctpDiscoveryHandlerIntf
 
         for (const auto& [objPath, serviceMap] : subtree)
         {
-            std::string service;
-            if (!serviceMap.empty())
-            {
-                service = serviceMap.begin()->first;
-            }
-            if (service.empty())
+            if (serviceMap.empty())
             {
                 continue;
             }
@@ -854,10 +869,8 @@ class Manager : public pldm::MctpDiscoveryHandlerIntf
             std::string updatePath;
             try
             {
-                auto props =
-                    pldm::utils::DBusHandler().getDbusPropertiesVariant(
-                        service.c_str(), objPath.c_str(),
-                        pldmDeviceInventoryIntf);
+                auto props = pldm::utils::DBusHandler().getEmProperties(
+                    objPath.c_str(), pldmDeviceInventoryIntf);
                 if (auto it = props.find("MCTPTargetName"); it != props.end())
                 {
                     if (auto* p = std::get_if<std::string>(&it->second))

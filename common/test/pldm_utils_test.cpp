@@ -18,6 +18,7 @@
 #ifdef __clang__
 #pragma clang diagnostic pop
 #endif
+#include "common/em_direct.hpp"
 #include "common/mctp_error_handling.hpp"
 #include "common/mmap_stream.hpp"
 #include "common/utils.hpp"
@@ -105,9 +106,29 @@ class StubDbusHandlerInterface : public pldm::utils::DBusHandlerInterface
         return {};
     }
 
-    GetAssociatedSubTreeResponse getAssociatedSubTree(
-        const sdbusplus::object_path& /*objectPath*/,
-        const sdbusplus::object_path& /*subtree*/, int /*depth*/,
+    GetSubTreeResponse getDirectSubtree(
+        const char* /*service*/, const std::string& /*path*/,
+        const std::vector<std::string>& /*ifaceList*/) const override
+    {
+        return {};
+    }
+
+    GetSubTreeResponse getEmSubtree(
+        const std::string& /*path*/, int /*depth*/,
+        const std::vector<std::string>& /*ifaceList*/) const override
+    {
+        return {};
+    }
+
+    PropertyMap getEmProperties(const char* /*objPath*/,
+                                const char* /*interface*/) const override
+    {
+        return {};
+    }
+
+    GetAssociatedSubTreeResponse getEmConfiguredBy(
+        const std::string& /*endpointPath*/, const std::string& /*subtree*/,
+        int /*depth*/,
         const std::vector<std::string>& /*ifaceList*/) const override
     {
         return {};
@@ -229,15 +250,6 @@ class MockBusDBusHandler : public pldm::utils::DBusHandler
         {
             throw std::invalid_argument("Unsupported Dbus Type");
         }
-    }
-
-    GetAssociatedSubTreeResponse getAssociatedSubTree(
-        const sdbusplus::object_path& objectPath,
-        const sdbusplus::object_path& subtree, int depth,
-        const std::vector<std::string>& ifaceList) const override
-    {
-        return mapperCall<GetAssociatedSubTreeResponse>(
-            "GetAssociatedSubTree", objectPath, subtree, depth, ifaceList);
     }
 
     PropertyMap getDbusPropertiesVariant(
@@ -2078,30 +2090,6 @@ TEST_F(DBusHandlerBusMockTest, getAncestorsParsesEmptyReply)
     EXPECT_TRUE(response.empty());
 }
 
-TEST_F(DBusHandlerBusMockTest, getAssociatedSubTreeParsesEmptyReply)
-{
-    constexpr auto* objectPath = "/xyz/openbmc_project/example";
-    constexpr auto* subtreePath = "/xyz/openbmc_project/inventory";
-    constexpr int depth = 0;
-
-    testing::InSequence seq;
-    expectNewMethodCall(ObjectMapper::default_service,
-                        ObjectMapper::instance_path, ObjectMapper::interface,
-                        "GetAssociatedSubTree");
-    expectAppendString(SD_BUS_TYPE_OBJECT_PATH, objectPath);
-    expectAppendString(SD_BUS_TYPE_OBJECT_PATH, subtreePath);
-    expectAppendBasic<int>(SD_BUS_TYPE_INT32, depth);
-    expectOpenContainer(SD_BUS_TYPE_ARRAY, "s");
-    expectCloseContainer();
-    expectBusCallWithReply();
-    expectReadEmptyMapLikeContainer();
-
-    auto response = handler.getAssociatedSubTree(
-        sdbusplus::object_path(objectPath), sdbusplus::object_path(subtreePath),
-        depth, {});
-    EXPECT_TRUE(response.empty());
-}
-
 TEST_F(DBusHandlerBusMockTest, getDbusPropertiesVariantParsesEmptyReply)
 {
     constexpr auto* service = "xyz.openbmc_project.Example";
@@ -2850,55 +2838,6 @@ TEST_F(DBusHandlerDirectTest, getAncestorsThrowsOnMapperCallFailure)
                  sdbusplus::exception::SdBusError);
 }
 
-TEST_F(DBusHandlerDirectTest, getAssociatedSubTreeReturnsEmpty)
-{
-    constexpr auto* objectPath = "/xyz/openbmc_project/example";
-    constexpr auto* subtreePath = "/xyz/openbmc_project/inventory";
-    constexpr int depth = 0;
-
-    testing::InSequence seq;
-    expectNewMethodCall(ObjectMapper::default_service,
-                        ObjectMapper::instance_path, ObjectMapper::interface,
-                        "GetAssociatedSubTree");
-    expectAppendString(SD_BUS_TYPE_OBJECT_PATH, objectPath);
-    expectAppendString(SD_BUS_TYPE_OBJECT_PATH, subtreePath);
-    expectAppendBasic<int>(SD_BUS_TYPE_INT32, depth);
-    expectOpenContainer(SD_BUS_TYPE_ARRAY, "s");
-    expectCloseContainer();
-    expectBusCallWithReply();
-    expectReadEmptyMapLikeContainer();
-
-    auto response = directHandler.getAssociatedSubTree(
-        sdbusplus::object_path(objectPath), sdbusplus::object_path(subtreePath),
-        depth, {});
-    EXPECT_TRUE(response.empty());
-}
-
-TEST_F(DBusHandlerDirectTest, getAssociatedSubTreeThrowsOnMapperCallFailure)
-{
-    constexpr auto* objectPath = "/xyz/openbmc_project/example";
-    constexpr auto* subtreePath = "/xyz/openbmc_project/inventory";
-    constexpr int depth = 0;
-
-    testing::InSequence seq;
-    expectNewMethodCall(ObjectMapper::default_service,
-                        ObjectMapper::instance_path, ObjectMapper::interface,
-                        "GetAssociatedSubTree");
-    expectAppendString(SD_BUS_TYPE_OBJECT_PATH, objectPath);
-    expectAppendString(SD_BUS_TYPE_OBJECT_PATH, subtreePath);
-    expectAppendBasic<int>(SD_BUS_TYPE_INT32, depth);
-    expectOpenContainer(SD_BUS_TYPE_ARRAY, "s");
-    expectCloseContainer();
-    EXPECT_CALL(mock, sd_bus_call(nullptr, nullptr, dbusTimeout, testing::_,
-                                  testing::_))
-        .WillOnce(testing::Return(-EINVAL));
-
-    EXPECT_THROW(directHandler.getAssociatedSubTree(
-                     sdbusplus::object_path(objectPath),
-                     sdbusplus::object_path(subtreePath), depth, {}),
-                 sdbusplus::exception::SdBusError);
-}
-
 TEST_F(DBusHandlerDirectTest, getDbusPropertiesVariantReturnsEmpty)
 {
     constexpr auto* service = "xyz.openbmc_project.Example";
@@ -2999,7 +2938,7 @@ TEST_F(DBusHandlerDirectTest, getManagedObjReturnsEmpty)
     testing::InSequence seq;
     expectNewMethodCall(service, rootPath, "org.freedesktop.DBus.ObjectManager",
                         "GetManagedObjects");
-    expectBusCallWithReply(0);
+    expectBusCallWithReply();
     expectReadEmptyMapLikeContainer();
 
     auto response = DBusHandler::getManagedObj(service, rootPath);
@@ -3014,10 +2953,98 @@ TEST_F(DBusHandlerDirectTest, getManagedObjThrowsOnCallFailure)
     testing::InSequence seq;
     expectNewMethodCall(service, rootPath, "org.freedesktop.DBus.ObjectManager",
                         "GetManagedObjects");
-    EXPECT_CALL(mock, sd_bus_call(nullptr, nullptr, 0, testing::_, testing::_))
+    EXPECT_CALL(mock, sd_bus_call(nullptr, nullptr, dbusTimeout, testing::_,
+                                  testing::_))
         .WillOnce(testing::Return(-EINVAL));
 
     EXPECT_THROW(DBusHandler::getManagedObj(service, rootPath),
+                 sdbusplus::exception::SdBusError);
+}
+
+TEST_F(DBusHandlerDirectTest, getEmSubtreeReadsEntityManagerAndKeepsTheAnswer)
+{
+    constexpr auto* intf = "xyz.openbmc_project.Configuration.NvDevice";
+    em_direct::Cache::instance().invalidate();
+
+    // one GetManagedObjects to entity-manager, not an ObjectMapper query;
+    // the second answer comes from the snapshot, with no further bus call
+    testing::InSequence seq;
+    expectNewMethodCall(em_direct::emService, em_direct::emRootPath,
+                        "org.freedesktop.DBus.ObjectManager",
+                        "GetManagedObjects");
+    expectBusCallWithReply();
+    expectReadEmptyMapLikeContainer();
+
+    EXPECT_TRUE(
+        directHandler.getEmSubtree(em_direct::emRootPath, 0, {intf}).empty());
+    EXPECT_TRUE(
+        directHandler.getEmSubtree(em_direct::emRootPath, 0, {intf}).empty());
+
+    em_direct::Cache::instance().invalidate();
+}
+
+TEST_F(DBusHandlerDirectTest,
+       entityManagerThatCannotBeReachedHasNoConfiguration)
+{
+    constexpr auto* intf = "xyz.openbmc_project.Configuration.NvDevice";
+    em_direct::Cache::instance().invalidate();
+
+    testing::InSequence seq;
+    expectNewMethodCall(em_direct::emService, em_direct::emRootPath,
+                        "org.freedesktop.DBus.ObjectManager",
+                        "GetManagedObjects");
+    EXPECT_CALL(mock, sd_bus_call(nullptr, nullptr, dbusTimeout, testing::_,
+                                  testing::_))
+        .WillOnce(testing::Return(-EINVAL));
+
+    // no throw, no objects, and no ObjectMapper to ask instead
+    EXPECT_TRUE(
+        directHandler.getEmSubtree(em_direct::emRootPath, 0, {intf}).empty());
+    // the same answer for the properties of an object, as a GetAll gives for
+    // one the service does not have, without a second fetch
+    EXPECT_THROW(directHandler.getEmProperties(
+                     "/xyz/openbmc_project/inventory/system/board/Dev", intf),
+                 sdbusplus::exception::SdBusError);
+
+    em_direct::Cache::instance().invalidate();
+}
+
+TEST_F(DBusHandlerDirectTest,
+       getEmConfiguredByThrowsWhenTheAssociationCannotBeRead)
+{
+    constexpr auto* endpoint =
+        "/au/com/codeconstruct/mctp1/networks/1/endpoints/10";
+
+    testing::InSequence seq;
+    expectNewMethodCall(em_direct::mctpReactorService, endpoint,
+                        "org.freedesktop.DBus.Properties", "Get");
+    expectAppendString(SD_BUS_TYPE_STRING,
+                       "xyz.openbmc_project.Association.Definitions");
+    expectAppendString(SD_BUS_TYPE_STRING, "Associations");
+    EXPECT_CALL(mock, sd_bus_call(nullptr, nullptr, dbusTimeout, testing::_,
+                                  testing::_))
+        .WillOnce(testing::Return(-EINVAL));
+
+    // a failure other than "not published" is the caller's to retry
+    EXPECT_THROW(directHandler.getEmConfiguredBy(
+                     endpoint, "/xyz/openbmc_project/inventory/system", 3,
+                     {"xyz.openbmc_project.Configuration.MCTPI2CTarget"}),
+                 sdbusplus::exception::SdBusError);
+}
+
+TEST_F(DBusHandlerDirectTest, getDirectSubtreeThrowsWhenTheServiceFails)
+{
+    constexpr auto* service = "xyz.openbmc_project.MCTPReactor";
+    constexpr auto* rootPath = "/au/com/codeconstruct/mctp1";
+
+    testing::InSequence seq;
+    expectNewMethodCall(service, rootPath, "org.freedesktop.DBus.ObjectManager",
+                        "GetManagedObjects");
+    EXPECT_CALL(mock, sd_bus_call(nullptr, nullptr, dbusTimeout, testing::_,
+                                  testing::_))
+        .WillOnce(testing::Return(-EINVAL));
+
+    EXPECT_THROW(directHandler.getDirectSubtree(service, rootPath, {"intf"}),
                  sdbusplus::exception::SdBusError);
 }
 
